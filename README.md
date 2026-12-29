@@ -114,7 +114,18 @@ Everything else — region, VM size, disk sizes, Foundry model and SKU — is pr
 **Before you click:**
 
 - Rights to create resource groups, VMs, Key Vault, storage, and an AI Foundry account — **plus role-assignment rights**. The template assigns a custom *Storage Backup Writer* role, and **Contributor alone is not enough**.
-- Quota for `Standard_D4s_v5` and Foundry `DataZoneStandard` capacity 50 in your chosen region. Model availability is region-dependent (D-27) — keep `swedencentral` unless you have verified the model exists elsewhere.
+- Quota for `Standard_D4s_v5` and Foundry `DataZoneStandard` capacity 50 in your chosen region.
+- **If you change `location`, check the model first.** Model availability is region-dependent
+  (D-27), and the default `foundryModelName` (`gpt-6-luna`) is not offered everywhere. A model
+  that does not exist in your region fails the deployment **at the Foundry step — after the VM
+  and Key Vault are already created and billing.** Verify before you deploy:
+
+  ```azurecli
+  az cognitiveservices model list --location <your-region> --output table
+  ```
+
+  If the model is absent, either keep `swedencentral` or change `foundryModelName` to one that
+  your region offers. Everything else — VM size, disk sizes, image reference — is region-safe.
 
 **What the button does NOT do:** it provisions infrastructure only. App secrets are still generated with `scripts/setup-secrets.ps1`, SSH access opened with `scripts/allow-ip.ps1`, and the application bootstrapped per [Quick start](#quick-start) steps 2–5. The portal path and the CLI path produce **identical** infrastructure.
 

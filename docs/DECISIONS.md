@@ -593,6 +593,14 @@ restructuring of the infrastructure.
   rich `@description`s, and defaults on everything except `prefix`,
   `resourceSuffix`, and `sshPublicKey`.
 
+> **Correction (verified 2026-12).** `prefix` now has a default (`'artex'`), so the template
+> has **two** required parameters — `resourceSuffix` and `sshPublicKey` — not three.
+> Confirmed against the compiled ARM: `az bicep build --file infra/main.bicep` emits
+> `defaultValue` for 15 parameters and none for those two. The bullet above is left as
+> written (history stays auditable); treat **two** as correct. This does not change any
+> D-30 decision — the button contract, the rolling `template` asset, and the minimal-form
+> intent all stand.
+
 **Decision.**
 1. **Publication:** compile `infra/main.bicep` → `main.json` and publish it as
    the asset of a **rolling GitHub release tagged `template`**
