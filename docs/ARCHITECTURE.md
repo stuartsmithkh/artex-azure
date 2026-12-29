@@ -223,7 +223,8 @@ ARTEX panel/runner ──HTTPS──▶ https://<foundry-account>.services.ai.az
 - **Bicep provisions** the account (`Microsoft.CognitiveServices/accounts`, kind `AIServices`,
   `disableLocalAuth: false` because ARTEX sends a static Bearer key and cannot refresh Entra
   tokens), the project, and the model deployment. Deployment name == the `model` value ARTEX
-  sends.
+  sends. Entra ID / managed identity is **control-plane only** here — it cannot authenticate the
+  model call (D-34).
 - **Key Vault holds** the account key (`artex-foundry-key`) plus the non-secret endpoint and
   model name (`artex-foundry-endpoint`, `artex-foundry-model`), so `bootstrap.sh` needs no
   extra arguments.

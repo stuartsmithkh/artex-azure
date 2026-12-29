@@ -820,3 +820,53 @@ rewrite history; the trail stays auditable.
 CI least privilege, version pin — now two places not three, portability note),
 `docs/RUNBOOK.md` (§1.5 rewritten as a pointer, §1.4 "do not proceed to CI deploys",
 §2.2 pin bump, §3 orphans), `AGENTS.md`.
+
+## D-34 — Managed identity cannot authenticate the LLM call; Entra ID is control-plane only
+
+**Decision:** the application's calls to Azure AI Foundry authenticate with a **Foundry key**
+(the admin account key for now, a manually-created **scoped key** as the documented upgrade
+path — D-20, D-24). Azure **Entra ID / managed identity is used for infrastructure identity
+only**: the VM's system-assigned identity fetches Key Vault secrets at bootstrap and holds the
+DSN role assignment. It is not, and cannot be, the credential for the model call. This entry
+records *why the question is closed*, so it is not re-litigated by a future contributor who
+notices the asymmetry — "infra auth is passwordless, why is the LLM call not?"
+
+Two independent blockers, both verified rather than assumed:
+
+1. **ARTEX cannot speak Entra ID.** Upstream has **no Azure SDK** in `go.mod` (so no `azidentity`
+   credential chain anywhere). The provider set is `anthropic | openai | openai-responses |
+   ollama | bedrock-gateway`; `llmpool/pool.go` types the provider as
+   `Format string // "anthropic" | "openai"`; and `agent/bedrock_gateway.go` sets a **static**
+   `Authorization: Bearer <key>` header with no token refresh. Foundry's
+   OpenAI-compatible surface accepts a key Bearer, but not an AAD-issued one, and ARTEX would
+   never obtain a fresh token even if the endpoint would accept it. The only Azure identity path
+   in ARTEX is GHCR image pull via `id-token` — a different plane entirely.
+2. **The obvious workaround fights this repo's own hardening.** A sidecar proxy that mints
+   AAD Bearer tokens from the VM's MI token and presents them to ARTEX as a local key would need
+   to reach IMDS from the Docker network — which is precisely the path D-14 blocks.
+   `infra/cloud-init.yml` drops Docker-bridge → `169.254.169.254` in `DOCKER-USER`, re-asserted
+   by the `artex-imds-isolation` unit. Making MI work for the model plane therefore requires
+   *weakening the control that stops a compromised container from minting tokens* — trading a
+   documented, bounded risk (D-24) for a worse one.
+
+**Why:** key auth is the only path that works with unmodified upstream ARTEX, and it preserves
+D-15's "no secrets in repo/CI/Bicep" invariant — the key lives in Key Vault, fetched by MI. The
+admin-key blast radius is recorded and accepted in the D-24 register with concrete mitigations
+(TPM rate limit, task budgets, closed NSG) and a concrete upgrade (scoped key: expiry + model
+restriction). That is an honest, bounded trade, not an oversight.
+
+**Rejected:** (a) forking or patching ARTEX to add an AAD credential chain — largest maintenance
+cost, and it diverges from the pinned upstream images that D-01 depends on; (b) the MI-to-Bearer
+sidecar proxy — requires punching an IMDS hole through D-14, i.e. the hardening would be
+inverted to serve it; (c) private endpoints for Foundry as a substitute — orthogonal: they move
+the model plane off the public internet but change nothing about *authentication*, and would
+sever the `ai.azure.com` studio UI with no Bastion to reach it; (d) leaving the asymmetry
+undocumented — that is the failure this entry exists to prevent.
+
+**Revisit if:** upstream ARTEX adds an Azure/Entra provider, or Foundry's OpenAI-compatible
+endpoint gains AAD auth that a static client could use with a refresh loop. Either would make
+(a) or (b) worth re-costing; neither is a reason to reopen this one today.
+
+**Applied to:** this entry is the record. `docs/SECURITY.md` (accepted-risk register) and
+`docs/ARCHITECTURE.md` (Foundry auth note) already describe the key path correctly and gain a
+pointer to D-34 rather than a rewrite.
