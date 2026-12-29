@@ -26,7 +26,7 @@ It is designed to be standalone — never commit through any parent workspace.)*
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
   approval and pushed (the owner approved this for the implementation work).
-- **Implementation: in progress — build-order steps 1–2 COMPLETE (infra + `deploy-azure.ps1`).**
+- **Implementation: in progress — build-order steps 1–3 COMPLETE (infra + `deploy-azure.ps1` + `setup-secrets.ps1`).**
   - `infra/main.bicep` — full resource stack: VM (Standard_D4s_v5, Ubuntu 24.04 gen2, system MI,
     WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
     purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
@@ -46,8 +46,15 @@ It is designed to be standalone — never commit through any parent workspace.)*
     via `.deploy-*`) passed once via `--parameters` (the az restriction that forbids combining a
     bicepparam with extra `--parameters` args); creates the RG idempotently. AST-parses clean; the
     temp-file mechanism was proven offline with `az bicep build-params` (exit 0).
-  - **Not started:** `scripts/` (setup-secrets.ps1, allow-ip.ps1, bootstrap.sh, deploy.sh,
-    backup.sh, pins.txt) and the `.github/` workflows.
+  - `scripts/setup-secrets.ps1` — one-time secret bootstrap (build-order step 3). Discovers the
+    KV + Foundry account by resource type in the RG (Bicep hashes their names; no `output`s), then
+    generates the three app secrets **only where absent** with `RandomNumberGenerator` (≥256-bit,
+    base64url) — never `Get-Random`, never regenerated — and fetches the Foundry key/endpoint/model
+    (D-20). Secret values go to a **0600 temp file** (icacls/chmod, deleted in `finally`) and are
+    pushed via `az keyvault secret set --file`, never as CLI args (D-19b). New values printed once.
+    AST-parses clean; RNG/file-write/icacls primitives verified offline.
+  - **Not started:** `scripts/` (allow-ip.ps1, bootstrap.sh, deploy.sh, backup.sh, pins.txt) and
+    the `.github/` workflows.
 - **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
   `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
   supervision, per `docs/RUNBOOK.md`.
