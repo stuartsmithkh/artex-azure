@@ -1,0 +1,323 @@
+#cloud-config
+# =============================================================================
+# ARTEX-on-Azure — VM first-boot provisioning (infra/cloud-init.yml).
+#
+# Implements every hardening step in docs/SECURITY.md -> "VM hardening"
+# (items 1-11) and the decisions D-17, D-21, D-25c, D-26b, D-26f in
+# docs/DECISIONS.md. Loaded by infra/main.bicep via loadTextContent() and
+# injected as the VM customData.
+#
+# cloud-init runs ONCE (first boot). Anything that must survive reboots or a
+# Docker restart is installed here as a reusable script plus a systemd unit
+# (artex-imds-isolation) — see item 11. Bicep re-apply does NOT re-run
+# cloud-init, so that unit is the only durable mechanism for the IMDS drops.
+#
+# Secrets: none. This file contains no key material. The operator SSH public
+# key is injected by the platform via osProfile (WALA), never here.
+# =============================================================================
+
+hostname: artex-vm
+preserve_hostname: false
+
+# ---------------------------------------------------------------------------
+# Base packages (SECURITY.md items 3-4). Docker Engine + compose plugin and
+# the Azure CLI are installed from their vendor repos in runcmd below (they
+# need a GPG keyring + sources.list entry first).
+# ---------------------------------------------------------------------------
+package_update: true
+packages:
+  - apt-transport-https
+  - ca-certificates
+  - curl
+  - gnupg
+  - lsb-release
+  - ufw
+  - fail2ban
+  - unattended-upgrades
+  - needrestart
+  - jq
+
+# ---------------------------------------------------------------------------
+# Files. All writes are idempotent (overwritten on first boot; the IMDS unit
+# re-asserts its drops on every later boot — D-17).
+# ---------------------------------------------------------------------------
+write_files:
+
+  # --- IMDS / host-agent isolation for Docker bridges (items 6, 11; D-17, D-21)
+  # Reusable script, also invoked by artex-imds-isolation.service at every boot.
+  - path: /usr/local/sbin/artex-imds-isolation.sh
+    permissions: '0755'
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      # Re-asserts isolation of Docker bridge networks from the Azure Instance
+      # Metadata Service (IMDS) and the Azure host-agent / WSDAT endpoint.
+      #
+      # ARTEX runs untrusted per-task scan containers. Without these drops a
+      # compromised container could reach 169.254.169.254 (IMDS -> VM managed
+      # identity -> Key Vault / storage) or 168.63.129.16 (host agent). This is
+      # the single most important hardening step (SECURITY.md "Container
+      # isolation and IMDS").
+      #
+      # Scope: drops are limited to traffic originating from Docker bridges so
+      # host-originated traffic to these endpoints (VM agent, backup.sh,
+      # bootstrap) keeps working (D-21). Rules live in DOCKER-USER, which Docker
+      # never rewrites, and are re-asserted at every boot by the
+      # artex-imds-isolation systemd unit (D-17). Idempotent; iptables-nft
+      # compatible (Ubuntu 24.04).
+      set -euo pipefail
+
+      IMDS="169.254.169.254"
+      AGENT="168.63.129.16"
+
+      # Docker creates DOCKER-USER on first start; create it here as a fallback
+      # so the rules exist even if this runs before Docker. Docker preserves
+      # (never flushes) DOCKER-USER across restarts, so these rules persist.
+      iptables -N DOCKER-USER 2>/dev/null || true
+
+      # add_drop <match-args...> — insert a DROP rule only if not already present.
+      add_drop() {
+        if ! iptables -C DOCKER-USER "$@" -j DROP 2>/dev/null; then
+          iptables -I DOCKER-USER "$@" -j DROP
+        fi
+      }
+
+      # 1) Interface-scoped: any packet entering via a Docker bridge interface.
+      #    docker0 is the default bridge; br-* are user-defined (compose)
+      #    networks. Wildcard interface matching works with iptables-nft.
+      for iface in docker0 'br-*'; do
+        add_drop -i "$iface" -d "$IMDS"
+        add_drop -i "$iface" -d "$AGENT"
+      done
+
+      # 2) Source-scoped (defence in depth): Docker's default address pools.
+      #    docker0 = 172.17.0.0/16; user-defined networks increment upward from
+      #    172.18.0.0/16 (default pool runs to 172.31.0.0/16).
+      for subnet in \
+        172.17.0.0/16 172.18.0.0/16 172.19.0.0/16 172.20.0.0/16 \
+        172.21.0.0/16 172.22.0.0/16 172.23.0.0/16 172.24.0.0/16 \
+        172.25.0.0/16 172.26.0.0/16 172.27.0.0/16 172.28.0.0/16 \
+        172.29.0.0/16 172.30.0.0/16 172.31.0.0/16; do
+        add_drop -s "$subnet" -d "$IMDS"
+        add_drop -s "$subnet" -d "$AGENT"
+      done
+
+      echo "artex-imds-isolation: DOCKER-USER drops in place:"
+      iptables -L DOCKER-USER -n -v --line-numbers
+
+  # --- systemd oneshot that re-asserts the drops on every boot (item 11, D-17)
+  - path: /etc/systemd/system/artex-imds-isolation.service
+    permissions: '0644'
+    owner: root:root
+    content: |
+      [Unit]
+      Description=ARTEX: re-assert Docker bridge IMDS / host-agent isolation (D-17)
+      Documentation=file:/usr/local/sbin/artex-imds-isolation.sh
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/artex-imds-isolation.sh
+      RemainAfterExit=yes
+      StandardOutput=journal
+      StandardError=journal
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # --- SSH hardening (item 2; D-25)
+  # Read via the `Include /etc/ssh/sshd_config.d/*.conf` line present at the top
+  # of the stock sshd_config; sshd is first-match-wins, so this drop-in takes
+  # precedence over anything later in the main file.
+  - path: /etc/ssh/sshd_config.d/50-artex-hardening.conf
+    permissions: '0644'
+    owner: root:root
+    content: |
+      # ARTEX hardening (docs/SECURITY.md item 2). Managed by cloud-init.
+      PasswordAuthentication no
+      PermitRootLogin no
+      AllowUsers artex
+      MaxAuthTries 3
+      AllowAgentForwarding no
+      X11Forwarding no
+      PermitEmptyPasswords no
+      # TCP forwarding is deliberately NOT disabled: the operator reaches the
+      # console with `ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>` (RUNBOOK 1.4).
+
+  # --- Passwordless sudo for the admin account (item 1; D-25)
+  # The account itself is created by the platform (osProfile.adminUsername +
+  # WALA key injection); this drop-in guarantees passwordless sudo regardless of
+  # image defaults.
+  - path: /etc/sudoers.d/90-artex-admin
+    permissions: '0440'
+    owner: root:root
+    content: |
+      artex ALL=(ALL) NOPASSWD:ALL
+
+  # --- Docker daemon backstop (items 9, 10)
+  # ARTEX's own compose sets json-file 10m x 3 via a shared logging anchor
+  # (verified against upstream release 0.7.2); this daemon-wide default is a
+  # backstop in case a future compose file drops it. IPv6 is disabled so the
+  # IPv4-only IMDS isolation has no second protocol path of its own.
+  - path: /etc/docker/daemon.json
+    permissions: '0644'
+    owner: root:root
+    content: |
+      {
+        "ipv6": false,
+        "ip6tables": true,
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+
+  # --- sysctl hardening (item 7)
+  - path: /etc/sysctl.d/99-artex-hardening.conf
+    permissions: '0644'
+    owner: root:root
+    content: |
+      # ARTEX hardening (docs/SECURITY.md item 7). Managed by cloud-init.
+      # Strict reverse-path filtering, SYN cookies, martian logging.
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.default.rp_filter = 1
+      net.ipv4.tcp_syncookies = 1
+      net.ipv4.conf.all.log_martians = 1
+      net.ipv4.conf.default.log_martians = 1
+      # Ignore ICMP redirects / bogus broadcasts; no source routing or relays.
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv4.conf.default.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv4.conf.default.accept_source_route = 0
+      net.ipv4.icmp_echo_ignore_broadcasts = 1
+      net.ipv4.conf.all.bootp_relay = 0
+      net.ipv4.conf.all.mc_forwarding = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv6.conf.default.accept_redirects = 0
+
+  # --- Data-disk mount script (item 5)
+  # Formats the data disk ONLY if it carries no filesystem signature, then
+  # mounts it at /srv/artex via an fstab entry written by UUID. Idempotent.
+  - path: /usr/local/sbin/artex-datadisk-mount.sh
+    permissions: '0755'
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      # Format (only if unformatted) and mount the ARTEX data disk at /srv/artex.
+      # Idempotent: safe to re-run. fstab entry is written by UUID (item 5).
+      set -euo pipefail
+
+      MOUNT_POINT=/srv/artex
+      FSTAB_MARKER="# artex-data-disk"
+
+      # Identify the data disk. Prefer the Azure udev symlink (the bicep attaches
+      # the data disk at LUN 0); fall back to "the only whole disk with no
+      # partition table" — the OS disk always carries sda1/sda15, so it is
+      # excluded automatically.
+      DATA_DISK=""
+      if [ -e /dev/disk/azure/scsi1/lun0 ]; then
+        DATA_DISK=$(readlink -f /dev/disk/azure/scsi1/lun0)
+      else
+        for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}'); do
+          if [ -z "$(lsblk -npo NAME "$d" | tail -n +2)" ]; then
+            DATA_DISK="$d"
+            break
+          fi
+        done
+      fi
+
+      if [ -z "$DATA_DISK" ]; then
+        echo "artex-datadisk-mount: no data disk found; skipping" >&2
+        exit 0
+      fi
+
+      mkdir -p "$MOUNT_POINT"
+
+      # Format only when the disk carries no filesystem signature (item 5).
+      if ! blkid "$DATA_DISK" >/dev/null 2>&1; then
+        echo "artex-datadisk-mount: formatting $DATA_DISK as ext4"
+        mkfs.ext4 "$DATA_DISK"
+      fi
+
+      UUID=$(blkid -s UUID -o value "$DATA_DISK")
+      if [ -z "$UUID" ]; then
+        echo "artex-datadisk-mount: could not read UUID of $DATA_DISK" >&2
+        exit 1
+      fi
+
+      # fstab entry by UUID, added once (item 5). nofail keeps boot resilient.
+      if ! grep -q "$FSTAB_MARKER" /etc/fstab; then
+        {
+          echo "$FSTAB_MARKER"
+          echo "UUID=$UUID  $MOUNT_POINT  ext4  defaults,nofail  0  2"
+        } >> /etc/fstab
+      fi
+
+      mount -a
+      # Give the admin account ownership of the mount point so day-to-day work
+      # under /srv/artex does not need sudo for the top-level directory.
+      chown artex:artex "$MOUNT_POINT" 2>/dev/null || true
+
+      echo "artex-datadisk-mount: $MOUNT_POINT mounted from UUID=$UUID"
+      df -h "$MOUNT_POINT"
+
+# ---------------------------------------------------------------------------
+# First-boot commands (run as root after write_files). Order matters — see the
+# comments, especially the ufw sequence (D-25c).
+# ---------------------------------------------------------------------------
+runcmd:
+  # --- Docker Engine + compose plugin from Docker's official repo (item 3).
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - 'echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list'
+  - apt-get update -y
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+  # --- Azure CLI from Microsoft's repo (item 3): needed on the VM for
+  # MI-authenticated blob uploads in backup.sh (no shared keys anywhere).
+  - curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | tee /etc/apt/keyrings/microsoft-prod.gpg > /dev/null
+  - 'echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/repos/azure-cli/ noble main" > /etc/apt/sources.list.d/azure-cli.list'
+  - apt-get update -y
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y azure-cli
+
+  # --- Docker: enable + start now so daemon.json (written above) is read.
+  - systemctl enable --now docker
+
+  # --- SSH hardening (item 2): restart sshd to pick up the drop-in. Safe at
+  # first boot — no operator session exists yet.
+  - systemctl restart ssh
+
+  # --- ufw (item 8; D-25c, D-26b, D-26f). Order matters: add the allow rules
+  # BEFORE enabling default-deny, or first boot cuts SSH (D-25c).
+  - sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow from 168.63.129.0/24 to any
+  - ufw --force enable
+
+  # --- fail2ban (item 4): the stock config jails sshd; just make sure it runs.
+  - systemctl enable --now fail2ban
+
+  # --- unattended-upgrades (item 4): enable the automatic timers.
+  - dpkg-reconfigure -f noninteractive unattended-upgrades || true
+  - systemctl enable apt-daily.timer apt-daily-upgrade.timer || true
+
+  # --- needrestart non-interactive (item 4).
+  - printf 'needrestart needrestart/daemon_mode select daemon\n' | debconf-set-selections || true
+  - dpkg-reconfigure -f noninteractive needrestart || true
+
+  # --- sysctl hardening (item 7).
+  - sysctl --system
+
+  # --- Data disk (item 5): format if unformatted, mount by UUID at /srv/artex.
+  - /usr/local/sbin/artex-datadisk-mount.sh
+
+  # --- IMDS isolation (items 6, 11; D-17): enable the boot unit and assert the
+  # drops now. The unit re-asserts them on every boot; deploy.sh verifies them.
+  - systemctl daemon-reload
+  - systemctl enable --now artex-imds-isolation.service
