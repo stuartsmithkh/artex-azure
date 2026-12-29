@@ -15,19 +15,35 @@ with **Bicep**, runs the app under **Docker Compose**, and is reachable only thr
 tunnel. No Kubernetes, no Terraform, no Ansible, no Bastion.
 
 It depends on nothing outside itself: no parent repo, no sibling checkouts, no vendored ARTEX
-source. *(Note: this folder currently lives untracked inside the parent `AgenticPenTesting`
-workspace and is not yet initialised as its own git repo. It is designed to be standalone —
-never commit through the parent repo.)*
+source. *(This is now its own initialised git repo with a private remote — see "Current state".
+It is designed to be standalone — never commit through any parent workspace.)*
 
 ## Current state
 
 - **Design: complete and approved.** `README.md`, `LICENSE` (MIT), and
   `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-27), `docs/SECURITY.md`,
   `docs/RUNBOOK.md`, plus `IMPLEMENTATION.md` (the build spec).
-- **Implementation: not started.** `infra/`, `scripts/`, and `.github/` do not exist yet.
-- **Nothing is committed yet.** No `git commit` until explicit owner approval.
-- **No Azure calls yet.** No subscription-mutating `az` calls; provisioning happens later,
-  manually, under owner supervision, per `docs/RUNBOOK.md`.
+- **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
+  `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
+  approval and pushed (the owner approved this for the implementation work).
+- **Implementation: in progress — build-order step 1 (infra) COMPLETE.**
+  - `infra/main.bicep` — full resource stack: VM (Standard_D4s_v5, Ubuntu 24.04 gen2, system MI,
+    WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
+    purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
+    Storage + `artex-backups` container + 14-day lifecycle, custom **Storage Backup Writer** role
+    (no delete, D-08/D-11), and the Azure AI Foundry account/project/deployment (D-20, D-27).
+    `az bicep build` is clean (0 errors, 0 warnings).
+  - `infra/main.bicepparam` — non-secret defaults only; `sshPublicKey` deliberately omitted (D-06).
+    Compiles against `main.bicep` once the key is supplied at deploy time.
+  - `infra/cloud-init.yml` — VM first-boot hardening implementing every item in
+    `docs/SECURITY.md` → "VM hardening" (IMDS/host-agent isolation as a script + the
+    `artex-imds-isolation` systemd unit, ordered ufw allowances, SSH hardening, `daemon.json`,
+    sysctl, data-disk format/mount by UUID). Valid YAML; embedded bash passes `bash -n`.
+  - **Not started:** `scripts/` (deploy-azure.ps1, setup-secrets.ps1, allow-ip.ps1, backup/restore
+    scripts), `scripts/pins.txt`, and the `.github/` workflows.
+- **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
+  `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
+  supervision, per `docs/RUNBOOK.md`.
 
 ## Read first
 
