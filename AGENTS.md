@@ -26,7 +26,7 @@ It is designed to be standalone — never commit through any parent workspace.)*
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
   approval and pushed (the owner approved this for the implementation work).
-- **Implementation: in progress — build-order steps 1–3 COMPLETE (infra + `deploy-azure.ps1` + `setup-secrets.ps1`).**
+- **Implementation: in progress — build-order steps 1–4 COMPLETE (infra + `deploy-azure.ps1` + `setup-secrets.ps1` + `allow-ip.ps1`).**
   - `infra/main.bicep` — full resource stack: VM (Standard_D4s_v5, Ubuntu 24.04 gen2, system MI,
     WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
     purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
@@ -53,8 +53,15 @@ It is designed to be standalone — never commit through any parent workspace.)*
     (D-20). Secret values go to a **0600 temp file** (icacls/chmod, deleted in `finally`) and are
     pushed via `az keyvault secret set --file`, never as CLI args (D-19b). New values printed once.
     AST-parses clean; RNG/file-write/icacls primitives verified offline.
-  - **Not started:** `scripts/` (allow-ip.ps1, bootstrap.sh, deploy.sh, backup.sh, pins.txt) and
-    the `.github/` workflows.
+  - `scripts/allow-ip.ps1` — temporary SSH access (build-order step 4, D-04/D-19d). Resolves the
+    caller's public IPv4 (echo services + validation), creates/refreshes an inbound `tmp-ssh-<ip>`
+    NSG rule for TCP/22 from `<ip>/32` (source always /32), `-Remove` deletes it, and every normal
+    run **sweeps stale `tmp-ssh-*` rules** (source ≠ current IP) so an IP change self-heals. Prints
+    the full open-rule list at the end of every run. NSG rules support **no tags**, so the
+    creation-time "tag" lives in `--description`. AST-parses clean; IP resolution, rule
+    normalisation (nested + flat ARM JSON), and sweep matching verified offline.
+  - **Not started:** `scripts/` (bootstrap.sh, deploy.sh, backup.sh, pins.txt) and the `.github/`
+    workflows.
 - **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
   `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
   supervision, per `docs/RUNBOOK.md`.
