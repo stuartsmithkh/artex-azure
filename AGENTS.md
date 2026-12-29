@@ -26,7 +26,7 @@ It is designed to be standalone — never commit through any parent workspace.)*
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
   approval and pushed (the owner approved this for the implementation work).
-- **Implementation: in progress — build-order step 1 (infra) COMPLETE.**
+- **Implementation: in progress — build-order steps 1–2 COMPLETE (infra + `deploy-azure.ps1`).**
   - `infra/main.bicep` — full resource stack: VM (Standard_D4s_v5, Ubuntu 24.04 gen2, system MI,
     WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
     purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
@@ -39,8 +39,15 @@ It is designed to be standalone — never commit through any parent workspace.)*
     `docs/SECURITY.md` → "VM hardening" (IMDS/host-agent isolation as a script + the
     `artex-imds-isolation` systemd unit, ordered ufw allowances, SSH hardening, `daemon.json`,
     sysctl, data-disk format/mount by UUID). Valid YAML; embedded bash passes `bash -n`.
-  - **Not started:** `scripts/` (deploy-azure.ps1, setup-secrets.ps1, allow-ip.ps1, backup/restore
-    scripts), `scripts/pins.txt`, and the `.github/` workflows.
+  - `scripts/deploy-azure.ps1` — operator-side infra wrapper (build-order step 2). `-Action
+    what-if|apply` (default `what-if`), optional `-Subscription`/`-ResourceGroup`; reads the
+    non-secret defaults from `infra/main.bicepparam`; takes the SSH key from `$env:ARTEX_SSH_PUBKEY`
+    or a prompt and folds it into a **temp** `.bicepparam` (deleted in a `finally` block, gitignored
+    via `.deploy-*`) passed once via `--parameters` (the az restriction that forbids combining a
+    bicepparam with extra `--parameters` args); creates the RG idempotently. AST-parses clean; the
+    temp-file mechanism was proven offline with `az bicep build-params` (exit 0).
+  - **Not started:** `scripts/` (setup-secrets.ps1, allow-ip.ps1, bootstrap.sh, deploy.sh,
+    backup.sh, pins.txt) and the `.github/` workflows.
 - **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
   `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
   supervision, per `docs/RUNBOOK.md`.

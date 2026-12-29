@@ -1,0 +1,201 @@
+#Requires -Version 7.0
+
+<#
+.SYNOPSIS
+    Provision or update the ARTEX Azure infrastructure (D-05, D-08).
+
+.DESCRIPTION
+    Thin operator-side wrapper around the Azure CLI for the single infra
+    template (infra/main.bicep). The CI workflow .github/workflows/infra.yml
+    runs the same `az deployment` commands with the same parameters (see
+    docs/ARCHITECTURE.md -> "Deployment matrix"); this script is the local
+    equivalent and the reference for what CI does.
+
+    What it does, in order:
+      1. Verifies the Azure CLI is present and you are logged in.
+      2. Reads the committed, non-secret defaults from infra/main.bicepparam
+         (prefix, location) to derive the resource-group name and region.
+      3. Supplies the SSH public key at deploy time from $env:ARTEX_SSH_PUBKEY
+         (or an interactive prompt). The key is NEVER written into the repo and
+         is NEVER committed (D-06); main.bicepparam deliberately omits it.
+      4. Creates the resource group idempotently (first deploy only).
+      5. Builds a temporary .bicepparam (the committed defaults + the key)
+         beside main.bicep, runs `az deployment group what-if` (default) or
+         `... create`, then deletes the temp file immediately.
+
+    This script never generates or touches secrets (that is
+    scripts/setup-secrets.ps1) and never touches the ARTEX app itself (that is
+    /srv/artex/deploy.sh on the VM).
+
+.PARAMETER Action
+    'what-if' (default) runs a non-mutating change analysis.
+    'apply' runs the real deployment.
+
+.PARAMETER Subscription
+    Optional. Passed through to `az` as --subscription on every call, so you do
+    not have to `az account set` globally. Defaults to your current subscription.
+
+.PARAMETER ResourceGroup
+    Optional override for the target resource group. Defaults to '<prefix>-rg',
+    where <prefix> is read from infra/main.bicepparam.
+
+.EXAMPLE
+    pwsh scripts/deploy-azure.ps1
+    # what-if against the current subscription and default resource group
+
+.EXAMPLE
+    pwsh scripts/deploy-azure.ps1 -Action apply -Subscription 'MySub'
+    # real deployment against a named subscription
+
+.NOTES
+    Requires the Azure CLI ('az') on PATH and an authenticated session
+    ('az login'). Offline template validation is a separate step:
+    `az bicep build --file infra/main.bicep`.
+#>
+
+[CmdletBinding()]
+param(
+    [ValidateSet('what-if', 'apply')]
+    [string] $Action = 'what-if',
+
+    [string] $Subscription,
+
+    [string] $ResourceGroup
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Write-Step { param([string]$Message) Write-Host "==> $Message" }
+function Write-Ok   { param([string]$Message) Write-Host "    $Message" -ForegroundColor Green }
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+$repoRoot     = Split-Path -Parent $PSScriptRoot
+$infraDir     = Join-Path $repoRoot 'infra'
+$templateFile = Join-Path $infraDir 'main.bicep'
+$paramsFile   = Join-Path $infraDir 'main.bicepparam'
+
+if (-not (Test-Path -LiteralPath $templateFile)) { throw "Template not found: $templateFile" }
+if (-not (Test-Path -LiteralPath $paramsFile))   { throw "Parameters file not found: $paramsFile" }
+
+if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+    throw "Azure CLI ('az') was not found on PATH. Install it, then run 'az login'."
+}
+
+# Confirm we are authenticated before doing any work (clear, early error).
+& az account show --output none 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "Not authenticated to Azure. Run 'az login' (and 'az account set' if you have several subscriptions) first."
+}
+
+# ---------------------------------------------------------------------------
+# Read the non-secret defaults we need from the committed params file.
+# Only 'prefix' (-> resource-group name) and 'location' are read here; every
+# other value reaches Azure through the params file itself at deploy time.
+# ---------------------------------------------------------------------------
+$paramsContent = Get-Content -LiteralPath $paramsFile -Raw
+
+function Get-BicepParamValue {
+    param(
+        [Parameter(Mandatory)] [string] $Content,
+        [Parameter(Mandatory)] [string] $Name
+    )
+    # Match a  param <Name> = <value>  line and capture the value expression.
+    $m = [regex]::Match($Content, "(?m)^\s*param\s+$([regex]::Escape($Name))\s*=\s*(.+?)\s*$")
+    if (-not $m.Success) { return $null }
+    $raw = $m.Groups[1].Value.Trim()
+    # Strip a single-quoted string wrapper, if present.
+    if ($raw.Length -ge 2 -and $raw[0] -eq "'" -and $raw[-1] -eq "'") {
+        return $raw.Substring(1, $raw.Length - 2)
+    }
+    return $raw
+}
+
+$prefix   = Get-BicepParamValue -Content $paramsContent -Name 'prefix'
+$location = Get-BicepParamValue -Content $paramsContent -Name 'location'
+
+if ([string]::IsNullOrWhiteSpace($prefix))   { throw "Could not read 'prefix' from $paramsFile" }
+if ([string]::IsNullOrWhiteSpace($location)) { throw "Could not read 'location' from $paramsFile" }
+
+if ([string]::IsNullOrWhiteSpace($ResourceGroup)) { $ResourceGroup = "$prefix-rg" }
+
+Write-Step 'Target'
+Write-Ok "Resource group : $ResourceGroup"
+Write-Ok "Location       : $location"
+Write-Ok "Action         : $Action"
+if ($Subscription) { Write-Ok "Subscription   : $Subscription" }
+
+# ---------------------------------------------------------------------------
+# SSH public key — supplied at deploy time, never committed (D-06).
+# ---------------------------------------------------------------------------
+$sshKey = $env:ARTEX_SSH_PUBKEY
+if ([string]::IsNullOrWhiteSpace($sshKey)) {
+    Write-Warning 'ARTEX_SSH_PUBKEY is not set in the environment; prompting instead.'
+    $sshKey = Read-Host -Prompt 'Paste the SSH PUBLIC key to authorize for user "artex"'
+}
+$sshKey = ("$sshKey").Trim()
+if ([string]::IsNullOrWhiteSpace($sshKey)) {
+    throw 'No SSH public key provided. Set $env:ARTEX_SSH_PUBKEY or paste a key at the prompt.'
+}
+if ($sshKey -notmatch '^(ssh-(rsa|ed25519|dss)\s|ecdsa-)') {
+    throw 'The value does not look like an SSH public key (expected ssh-rsa / ssh-ed25519 / ecdsa-...). Refusing to deploy.'
+}
+
+# ---------------------------------------------------------------------------
+# Create the resource group if it does not exist yet (idempotent; D-05).
+# ---------------------------------------------------------------------------
+Write-Step 'Ensuring the resource group exists'
+$rgArgs = @('group', 'show', '--name', $ResourceGroup, '--output', 'none')
+if ($Subscription) { $rgArgs += @('--subscription', $Subscription) }
+& az @rgArgs 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Ok "Resource group '$ResourceGroup' already exists."
+} else {
+    $createArgs = @('group', 'create', '--name', $ResourceGroup, '--location', $location, '--output', 'none')
+    if ($Subscription) { $createArgs += @('--subscription', $Subscription) }
+    & az @createArgs
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create resource group '$ResourceGroup'." }
+    Write-Ok "Created resource group '$ResourceGroup' in $location."
+}
+# ---------------------------------------------------------------------------
+# Build the temporary params file: the committed non-secret defaults PLUS the
+# SSH public key. The committed file must never contain the key (D-06), so we
+# concatenate it here and delete the result as soon as the deployment returns.
+# The temp file lives beside main.bicep so its `using 'main.bicep'` resolves.
+# ---------------------------------------------------------------------------
+$azSubcommand = if ($Action -eq 'apply') { 'create' } else { 'what-if' }
+$tempParams   = Join-Path $infraDir ('.deploy-' + [guid]::NewGuid().ToString('N') + '.bicepparam')
+
+try {
+    $keyLine     = "param sshPublicKey = '" + $sshKey.Replace("'", "\'") + "'"
+    $tempContent = $paramsContent.TrimEnd() + "`n" + $keyLine + "`n"
+    Set-Content -LiteralPath $tempParams -Value $tempContent -Encoding utf8NoBOM -NoNewline
+
+    # `--parameters` with a .bicepparam may only be passed once (az restriction),
+    # which is exactly why the key is folded into the temp file rather than added
+    # as a second --parameters argument.
+    $deployArgs = @(
+        'deployment', 'group', $azSubcommand,
+        '--resource-group', $ResourceGroup,
+        '--template-file',  $templateFile,
+        '--parameters',     $tempParams
+    )
+    if ($Subscription) { $deployArgs += @('--subscription', $Subscription) }
+
+    Write-Step "Running: az deployment group $azSubcommand"
+    & az @deployArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "az deployment group $azSubcommand failed (exit code $LASTEXITCODE)."
+    }
+    Write-Ok "az deployment group $azSubcommand completed."
+}
+finally {
+    # The temp params file holds the SSH public key — delete it immediately,
+    # whether the deployment succeeded, failed, or threw.
+    if (Test-Path -LiteralPath $tempParams) {
+        Remove-Item -LiteralPath $tempParams -Force
+        Write-Ok 'Removed temporary params file.'
+    }
+}

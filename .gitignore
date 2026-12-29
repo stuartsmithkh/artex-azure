@@ -11,6 +11,9 @@
 *.params.tmp.json
 *.bicepparam.local
 secrets.json
+# deploy-azure.ps1 temp params file (committed defaults + sshPublicKey), deleted
+# in a finally block; ignored here too in case the script is killed mid-run.
+.deploy-*
 
 # Bicep build output — generated ARM, never committed (rebuilt by az bicep build).
 infra/main.json
