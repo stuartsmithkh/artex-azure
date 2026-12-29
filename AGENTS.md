@@ -21,12 +21,15 @@ It is designed to be standalone — never commit through any parent workspace.)*
 ## Current state
 
 - **Design: complete and approved.** `README.md`, `LICENSE` (MIT), and
-  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-28), `docs/SECURITY.md`,
+  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-29), `docs/SECURITY.md`,
   `docs/RUNBOOK.md`, plus `IMPLEMENTATION.md` (the build spec).
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
   approval and pushed (the owner approved this for the implementation work).
-- **Implementation: in progress — build-order steps 1–4 COMPLETE (infra + `deploy-azure.ps1` + `setup-secrets.ps1` + `allow-ip.ps1`).**
+- **Implementation: in progress — build-order steps 1–7 COMPLETE (infra + PowerShell operator
+  scripts + VM-side bash scripts). Step 8 (RUNBOOK re-verification) done alongside. Step 9
+  (GitHub Actions layer) explicitly deferred per owner direction — not needed for the first
+  manual deploy (D-10).**
   - `infra/main.bicep` — full resource stack: VM (Standard_D4s_v5, Ubuntu 24.04 gen2, system MI,
     WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
     purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
@@ -64,8 +67,27 @@ It is designed to be standalone — never commit through any parent workspace.)*
     the full open-rule list at the end of every run. NSG rules support **no tags**, so the
     creation-time "tag" lives in `--description`. AST-parses clean; IP resolution, rule
     normalisation (nested + flat ARM JSON), and sweep matching verified offline.
-  - **Not started:** `scripts/` (bootstrap.sh, deploy.sh, backup.sh, pins.txt) and the `.github/`
-    workflows.
+  - `scripts/pins.txt` — the four `ghcr.io/baarai/*` **v0.7.2** image digests (verified against
+    GHCR via `docker buildx imagetools inspect`), the only source of digests on the VM (D-26a).
+    postgres is digest-pinned upstream; no entry needed.
+  - `scripts/deploy.sh` — VM-side idempotent update (build-order step 6): refuses to run before
+    bootstrap, verifies the DOCKER-USER IMDS drops (D-17), fetches/checks out the tag or commit
+    SHA (D-22), **refuses any tag without a pins.txt entry**, pulls by digest + re-tags locally,
+    updates `ARTEX_IMAGE_TAG` in `.env`, `up -d` via the validated invocation (D-29),
+    loopback health-checks. Runs from its installed `/srv/artex` copy (D-26c).
+  - `scripts/bootstrap.sh` — VM first-run setup (build-order step 5): validates `-Suffix`/`-Tag`,
+    creates the `/srv/artex` layout, clones/refreshes ARTEX, reads the six KV secrets via the VM
+    MI into `.env` (0600) + the four Foundry vars (D-20), writes `artex.conf` + the pgdata-path
+    override, installs `deploy.sh`/`backup.sh`/`pins.txt` (refresh each run, D-26c), installs the
+    nightly 03:30 backup cron, starts the stack, health-checks.
+  - `scripts/backup.sh` — nightly backup (build-order step 7): `pg_dump -Fc` via
+    `compose exec` (no password in argv, D-19b) + tars of `data/` (excl. live `pgdata`) and
+    `keys/` → three blobs under a timestamp prefix via `--auth-mode login` → verify size →
+    delete staging. Failure writes `backups/backup.failed` + keeps staging; **no blob deletion**
+    (D-16). Runs as `artex` (cron) or root; sudo for docker/tar.
+  - `.gitattributes` — `*.sh`/`pins.txt` forced to LF so a CRLF checkout can never be streamed
+    to the Linux VM.
+  - **Not started:** the `.github/` workflows and `setup-github.ps1` (step 9, deferred by owner).
 - **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
   `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
   supervision, per `docs/RUNBOOK.md`.
@@ -77,7 +99,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-28** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-29** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -113,7 +135,7 @@ layer). Implement it in that order; do not reorder or re-derive it without flagg
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-28**); every non-obvious choice has its
+`docs/DECISIONS.md` is the decision log (**D-01…D-29**); every non-obvious choice has its
 rationale there. Record new choices as **new** entries (D-29, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.

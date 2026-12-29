@@ -61,6 +61,7 @@ Single resource group; all resources tagged `project=artex`, `managed-by=bicep`.
 ├── deploy.sh   # VM-side update script, installed by bootstrap
 ├── backup.sh   # VM-side nightly backup script (cron), installed by bootstrap
 ├── backups/    # staging for backup.sh — empty after a successful run
+├── artex.conf  # deployment resource names for backup.sh (D-28/D-29), written by bootstrap
 └── .env        # materialised from Key Vault at bootstrap (0600, artex user):
                 #   the three app secrets + the four Azure AI Foundry / LLM
                 #   vars (D-20). Source of truth is KV — re-derivable, safe to delete
@@ -126,16 +127,19 @@ artex-azure/
   D-22/D-26a).
 - **Deploy** (`deploy.sh` — the **installed** `/srv/artex/deploy.sh` copy, invoked on the VM
   or via `az vm run-command`; never a streamed repo copy — D-26c): `git fetch --tags` +
-  `git checkout <tag>`, then `docker compose pull` using ARTEX's own `docker-compose.yml` +
-  `docker-compose.ghcr.yml` overlay (GHCR images pulled by digest, unpinned tags refused),
-  then `up -d`.
-- The clone supplies the compose files and the `skills/` tree that the panel and runner
-  bind-mount; images come from `ghcr.io`. Nothing from ARTEX is copied into this repo.
+  `git checkout <tag>`, then GHCR images **pulled by digest** from `scripts/pins.txt`
+  (unpinned tags refused) and re-tagged locally, then `up -d` using ARTEX's own
+  `docker-compose.ghcr.yml` **alone** plus the bootstrap-written `overrides/pgdata-path.yml`
+  (the two upstream compose files are alternatives, not base+overlay — D-29).
+- The clone supplies the compose file and the `skills/` tree bind-mounted into the panel
+  container (the Dockerfile bakes the same skills; D-29); images come from `ghcr.io`.
+  Nothing from ARTEX is copied into this repo.
 - Network prerequisites (covered by the NSG's outbound allow-all): the VM must reach
   `github.com`, `ghcr.io`, LLM API endpoints, and the Key Vault / storage endpoints.
-- **Version pin lives in three places:** `deploy.yml`'s default input,
-  `bootstrap.sh`/`deploy.sh`'s default `-Tag`, and `scripts/pins.txt` (tag → digest, D-26a).
-  Bumping ARTEX = resolve the new digest → update all three → deploy with the new tag.
+- **Version pin lives in three places:** `deploy.yml`'s default input (only if the optional
+  GitHub layer exists — step 9), `bootstrap.sh`/`deploy.sh`'s default `-Tag`, and
+  `scripts/pins.txt` (tag → digest, D-26a).
+  Bumping ARTEX = resolve the new digest → update all applicable places → deploy with the new tag.
 - **Portable by construction:** this folder can be cloned, copied, or moved anywhere.
   Nothing references a parent folder, sibling checkout, or any absolute local path
   (the only absolute paths in the system are VM-side, under `/srv/artex`). External

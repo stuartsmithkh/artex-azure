@@ -70,13 +70,15 @@ az vm list-ip-addresses -g artex-rg -n artex-vm -o tsv
 
 # Stream the whole scripts/ tree to the VM over SSH stdin (tarball — no /tmp copies,
 # D-19a), then run bootstrap from it. Bootstrap clones ARTEX, materialises .env from KV,
-# installs deploy.sh/backup.sh + the nightly cron, and brings the stack up:
+# installs deploy.sh/backup.sh/pins.txt + the nightly cron, and brings the stack up:
 tar -C scripts -czf - . | ssh artex@<vm-ip> "sudo mkdir -p /srv/artex/src && sudo tar -xzf - -C /srv/artex/src && sudo bash /srv/artex/src/bootstrap.sh -Suffix <suffix> -Tag <tag>"
 ```
 
 Streaming over stdin avoids world-writable `/tmp` copies of sudo-executed scripts entirely.
-Bootstrap installs `deploy.sh`/`backup.sh` from the streamed tree (`/srv/artex/src/`) into
-`/srv/artex/` — **refreshing the installed copies on every run** — and sets up the cron. The
+Bootstrap installs `deploy.sh`/`backup.sh`/`pins.txt` from the streamed tree (`/srv/artex/src/`)
+into `/srv/artex/` — **refreshing the installed copies on every run** (D-26c) — writes
+`/srv/artex/artex.conf` (resource names for backup.sh, D-29) and the pgdata-path override,
+and sets up the cron. The
 installed copies are what day-to-day updates and `az vm run-command` run (D-26c); a streamed
 repo copy is never the execution target.
 
@@ -249,12 +251,19 @@ via the lifecycle policy — no script action needed.
    install -d -m 700 /srv/artex/keys
    tar -xf /srv/artex/backups/restore/artex.keys.tar -C /srv/artex/keys
    find /srv/artex/keys -type f -exec chmod 600 {} +
-   docker compose -f /srv/artex/app/docker-compose.yml \
-                -f /srv/artex/app/docker-compose.ghcr.yml \
-                -f /srv/artex/overrides/pgdata-path.yml up -d postgres
+   # Validated invocation (D-29): ghcr compose file ALONE (upstream's
+   # docker-compose.yml is the alternative source-build file, not a base) plus
+   # the bootstrap-written override. --project-directory/--env-file are
+   # required: .env, data/ and keys/ live at /srv/artex, not in app/.
+   docker compose --project-directory /srv/artex --env-file /srv/artex/.env \
+     -f /srv/artex/app/docker-compose.ghcr.yml \
+     -f /srv/artex/overrides/pgdata-path.yml up -d postgres
    # pg_restore reads the dump from STDIN — the container cannot see host paths
    # (D-25a). Do NOT pass a host path as an argument.
-   docker compose ... exec -T postgres pg_restore -U artex -d artex --clean --if-exists \
+   docker compose --project-directory /srv/artex --env-file /srv/artex/.env \
+     -f /srv/artex/app/docker-compose.ghcr.yml \
+     -f /srv/artex/overrides/pgdata-path.yml \
+     exec -T postgres pg_restore -U artex -d artex --clean --if-exists \
      < /srv/artex/backups/restore/artex.dump
    rm /srv/artex/backups/restore/artex.dump /srv/artex/backups/restore/artex.keys.tar
    ```
@@ -271,7 +280,10 @@ via the lifecycle policy — no script action needed.
    rm /srv/artex/backups/restore/artex.data.tar
    ```
 
-5. `docker compose ... up -d` the full stack; verify login and that previously encrypted
+5. Bring the full stack up with the same validated invocation (D-29), e.g.
+   `sudo /srv/artex/deploy.sh` (redeploys the current tag) or the
+   `docker compose --project-directory /srv/artex --env-file /srv/artex/.env -f .../docker-compose.ghcr.yml -f .../overrides/pgdata-path.yml up -d`
+   form; verify login and that previously encrypted
    secrets decrypt (proves `keys/` is correct).
 6. **Occasionally test this end-to-end** — an untested restore is not a backup.
 
