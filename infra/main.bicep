@@ -391,9 +391,12 @@ resource foundryAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
   location: location
   tags: tags
   kind: 'AIServices'
+  // Account SKU is S0 — the only SKU the AIServices account type offers (found
+  // via live what-if; foundrySku 'DataZoneStandard' is a DEPLOYMENT sku and is
+  // rejected here with InvalidSkuId). Data-zone protection is a property of the
+  // model deployment, not the account.
   sku: {
-    name: foundrySku
-    capacity: foundryCapacity
+    name: 'S0'
   }
   properties: {
     disableLocalAuth: false
@@ -420,6 +423,9 @@ resource foundryDeployment 'Microsoft.CognitiveServices/accounts/deployments@202
   }
   properties: {
     model: {
+      // The deployments API requires the model NAME inside properties.model
+      // (found via live what-if: "Required property 'name' not found").
+      name: foundryModelName
       format: foundryModelFormat
       version: foundryModelVersion
     }

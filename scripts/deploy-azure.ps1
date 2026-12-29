@@ -194,36 +194,53 @@ if ($LASTEXITCODE -eq 0) {
 # ---------------------------------------------------------------------------
 Write-Step 'Ensuring the Storage Backup Writer role definition exists'
 $backupWriterRoleId = '7d9f8a2e-4b6c-4e1a-9c3d-5f8e2a6b9c10'
-$rdArgs = @('role', 'definition', 'show', '--name', $backupWriterRoleId, '--output', 'none')
-if ($Subscription) { $rdArgs += @('--subscription', $Subscription) }
+# Resolve the subscription ID for the REST call below (az rest needs the id in
+# the URI; -Subscription may be a name or empty).
+$subId = if ($Subscription) {
+    ((& az account show --subscription $Subscription --query 'id' -o tsv 2>$null) -as [string])
+} else {
+    ((& az account show --query 'id' -o tsv 2>$null) -as [string])
+}
+if ([string]::IsNullOrWhiteSpace($subId)) { throw 'Could not resolve the subscription id.' }
+# 'az role definition show' requires BOTH --scope and --name (usage error otherwise);
+# without --scope the check below always failed and reported "Created" on every run.
+$rdArgs = @('role', 'definition', 'show', '--scope', "/subscriptions/$subId", '--name', $backupWriterRoleId, '--output', 'none')
 & az @rdArgs 2>$null | Out-Null
 if ($LASTEXITCODE -eq 0) {
     Write-Ok "Role definition 'ARTEX Storage Backup Writer' already exists."
 } else {
+    # NOTE: 'az role definition create' takes no --name and generates a RANDOM
+    # role id, so it cannot pin the fixed GUID that main.bicep's role assignment
+    # references (found in the first live what-if, 2026). A PUT to the ARM REST
+    # API with the GUID in the URI is the supported way to create a role
+    # definition with a chosen id. The body must be wrapped in "properties"
+    # (the ARM resource schema); the flat form is what the CLI builds internally.
     $rdJson = @'
 {
-  "roleName": "ARTEX Storage Backup Writer",
-  "description": "Upload/read/list blobs on the ARTEX backup container. No delete - a compromised VM cannot destroy its own backups (D-16).",
-  "type": "CustomRole",
-  "isCustom": true,
-  "permissions": [
-    {
-      "actions": [],
-      "notActions": [],
-      "dataActions": [
-        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
-        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"
-      ],
-      "notDataActions": []
-    }
-  ]
+  "properties": {
+    "roleName": "ARTEX Storage Backup Writer",
+    "description": "Upload/read/list blobs on the ARTEX backup container. No delete - a compromised VM cannot destroy its own backups (D-16).",
+    "assignableScopes": [ "__SUBSCRIPTION_ID__" ],
+    "permissions": [
+      {
+        "actions": [],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"
+        ],
+        "notDataActions": []
+      }
+    ]
+  }
 }
 '@
+    $rdJson = $rdJson.Replace('__SUBSCRIPTION_ID__', "/subscriptions/$subId")
     $rdTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('.artex-role-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
         [System.IO.File]::WriteAllText($rdTemp, $rdJson, (New-Object System.Text.UTF8Encoding($false)))
-        $rdCreateArgs = @('role', 'definition', 'create', '--name', $backupWriterRoleId, '--role-definition', "@$rdTemp", '--output', 'none')
-        if ($Subscription) { $rdCreateArgs += @('--subscription', $Subscription) }
+        $rdUri = 'https://management.azure.com/subscriptions/{0}/providers/Microsoft.Authorization/roleDefinitions/{1}?api-version=2022-04-01' -f $subId, $backupWriterRoleId
+        $rdCreateArgs = @('rest', '--method', 'put', '--uri', $rdUri, '--body', "@$rdTemp", '--output', 'none')
         & az @rdCreateArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to create the 'ARTEX Storage Backup Writer' role definition. Creating custom roles requires the User Access Administrator or Contributor role with role-assignment rights on the subscription."

@@ -49,6 +49,10 @@ param imageVersion = '24.04.202612220'
 // Model availability is region-dependent (D-27): confirm before the first apply
 // with  az cognitiveservices model list --location swedencentral --output table
 // and adjust these values if gpt-6-luna is not offered in the region.
+// foundrySku/foundryCapacity apply to the model DEPLOYMENT only. The account
+// itself is pinned to SKU 'S0' in main.bicep — the AIServices account type
+// offers no other SKU, and 'DataZoneStandard' there fails with InvalidSkuId
+// (found via live what-if).
 param foundryModelName = 'gpt-6-luna'
 param foundryModelVersion = '2026-09-22'
 param foundryModelFormat = 'OpenAI'
