@@ -21,7 +21,7 @@ It is designed to be standalone — never commit through any parent workspace.)*
 ## Current state
 
 - **Design: complete and approved.** `README.md`, `LICENSE` (MIT), and
-  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-29), `docs/SECURITY.md`,
+  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-30), `docs/SECURITY.md`,
   `docs/RUNBOOK.md`, plus `IMPLEMENTATION.md` (the build spec).
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
@@ -87,7 +87,15 @@ It is designed to be standalone — never commit through any parent workspace.)*
     (D-16). Runs as `artex` (cron) or root; sudo for docker/tar.
   - `.gitattributes` — `*.sh`/`pins.txt` forced to LF so a CRLF checkout can never be streamed
     to the Linux VM.
-  - **Not started:** the `.github/` workflows and `setup-github.ps1` (step 9, deferred by owner).
+  - `.github/workflows/publish-template.yml` + `scripts/publish-template.ps1` — the "Deploy to
+    Azure" button layer (D-30): compiles `infra/main.bicep` → `main.json` (offline `az bicep
+    build`, no Azure login/secrets) and publishes it as the asset of a rolling GitHub release
+    tagged `template`, consumed by the README portal button. Workflow runs on push to `main`
+    touching `infra/main.bicep` + manual dispatch; the `.ps1` is the human path. **Distinct from
+    the deferred step-9 deploy layer** (no OIDC, no `production` environment, no subscription
+    access). Button is live only once the repo is public.
+  - **Not started:** the step-9 deploy workflows (`infra.yml`/`deploy.yml`) and
+    `setup-github.ps1` (deferred by owner, D-10).
 - **No subscription-mutating Azure calls yet.** All validation is offline (`az bicep build` /
   `build-params`, pwsh AST parse, `bash -n`); provisioning happens later, manually, under owner
   supervision, per `docs/RUNBOOK.md`.
@@ -99,7 +107,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-29** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-30** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -135,8 +143,8 @@ layer). Implement it in that order; do not reorder or re-derive it without flagg
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-29**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-29, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-30**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-31, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 

@@ -162,6 +162,26 @@ The script derives the repository slug from the `git remote` / `gh` context (or 
 `-Repo owner/name`), so the federated credential's subject matches the repository wherever
 this folder lives — nothing is hardcoded to a location or owner.
 
+### 1.6 Publish the portal template (optional)
+
+The README "Deploy to Azure" button consumes a compiled ARM template published as the asset
+of a rolling GitHub release tagged `template` (D-30). Bicep stays the source of truth; the
+JSON is generated, never committed.
+
+- **Automatic:** `.github/workflows/publish-template.yml` runs on every push to `main` that
+  touches `infra/main.bicep` (and on manual dispatch). It compiles with `az bicep build`
+  (offline — no Azure login, no secrets) and uploads `main.json` to the release.
+- **Manual (human path):** after any `infra/main.bicep` change, or if the workflow hasn't run:
+
+```powershell
+pwsh scripts/publish-template.ps1        # derives owner/name from origin; -Repo to override
+```
+
+Requires `gh auth login`. Idempotent — re-running just replaces the asset.
+
+> The button only resolves for anonymous portal fetches once the repository is **public**
+> (D-30). Until then, the CLI Quick start (§1.1) is the supported path.
+
 ## 2. Day-2 operations
 
 ### 2.1 SSH access

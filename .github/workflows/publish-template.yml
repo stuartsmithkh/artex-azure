@@ -1,0 +1,57 @@
+# Publishes the compiled ARM template (infra/main.bicep -> main.json) as the
+# asset of a rolling GitHub release tagged `template`, which the README
+# "Deploy to Azure" button consumes (D-30).
+#
+# Deliberately NOT part of the deferred step-9 deploy layer (D-10):
+#   - no Azure login, no OIDC, no repository secrets, no subscription access;
+#     `az bicep build` is pure offline compilation.
+#   - the only write is the release asset in this repository (contents: write).
+#   - Bicep remains the single source of truth; main.json is generated, is
+#     gitignored, and is never committed.
+#
+# Trigger: any push to main that touches infra/main.bicep, or manual dispatch.
+
+name: publish-template
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/main.bicep'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-template
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Bicep to ARM JSON
+        run: |
+          az bicep build --file infra/main.bicep --outfile main.json
+          # Fail loudly on anything that is not a well-formed ARM template.
+          python3 - <<'PY'
+          import json
+          t = json.load(open('main.json'))
+          assert '$schema' in t, 'missing $schema - not an ARM deployment template'
+          assert 'deploymentTemplate.json' in t.get('$schema', ''), t.get('$schema')
+          print('resources:', len(t.get('resources', [])))
+          print('parameters:', len(t.get('parameters', {})))
+          PY
+
+      - name: Publish rolling release 'template'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view template >/dev/null 2>&1 || \
+            gh release create template \
+              --title 'ARM template (generated)' \
+              --notes 'Generated from infra/main.bicep by .github/workflows/publish-template.yml. Do not edit - regenerate via the workflow or scripts/publish-template.ps1 (D-30). Consumed by the README Deploy to Azure button; live once this repository is public.'
+          gh release upload template main.json --clobber

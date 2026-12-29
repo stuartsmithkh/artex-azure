@@ -84,6 +84,45 @@ ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>
 Operating procedures — update, backup, restore, grow the disk, tear down — are in
 [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
+## Deploy to Azure (portal button)
+
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgithub.com%2Fstuartsmithkh%2Fartex-azure%2Freleases%2Fdownload%2Ftemplate%2Fmain.json)
+
+Prefer a browser to a terminal? The button opens the Azure Portal with this
+repository's infrastructure stack pre-loaded, compiled from
+`infra/main.bicep` (the compiled ARM template is published as a generated
+release asset — D-30; Bicep remains the single source of truth).
+
+The form asks for **two things**:
+
+| Field | What to enter |
+|---|---|
+| `resourceSuffix` | 1–15 lowercase letters/digits, **globally unique** (it is part of the storage, Key Vault, and Foundry names). Pick your own and keep it stable — you pass the same value to `bootstrap.sh -Suffix` (D-28). |
+| `sshPublicKey` | Your SSH **public** key for the VM's `artex` user. Never stored anywhere but Azure; the deploy fails without it. |
+
+Everything else (region `swedencentral`, VM size, disk sizes, Foundry model
+and SKU) is pre-filled with the documented defaults.
+
+**Before you click:**
+
+- Rights to create resource groups, VMs, Key Vault, storage, and an AI Foundry
+  account — **plus** role-assignment rights (the template defines a custom
+  *Storage Backup Writer* role and assigns it; Contributor alone is not enough).
+- Quota for `Standard_D4s_v5` and Foundry `DataZoneStandard` capacity 50 in
+  your chosen region; model availability is region-dependent (D-27) — keep
+  `swedencentral` unless you have verified the model exists elsewhere.
+
+**What the button does NOT do:** it provisions infrastructure only. App
+secrets are still generated and stored with `scripts/setup-secrets.ps1`, SSH
+access opened with `scripts/allow-ip.ps1`, and the application bootstrapped on
+the VM per [Quick start](#quick-start) steps 2–5 / [docs/RUNBOOK.md](docs/RUNBOOK.md)
+§1.2–1.4. The portal path and the CLI path produce identical infrastructure;
+nothing else changes.
+
+> The button resolves the template from a **public** repository. While this
+> repo is private the portal fetch will fail; use the CLI Quick start above
+> until the repo is made public.
+
 ## Security
 
 This deployment is built around a fail-closed posture:
@@ -107,7 +146,7 @@ accepted-risk register are in [docs/SECURITY.md](docs/SECURITY.md).
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-27) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-30) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 

@@ -96,6 +96,9 @@ artex-azure/
 │   │                            #   repo slug from the git remote / gh (or -Repo owner/name)
 │   ├── allow-ip.ps1             # LOCAL: add/remove temporary SSH NSG rule for the
 │   │                            #   caller's current public IP
+│   ├── publish-template.ps1     # LOCAL (D-30, optional): compile main.bicep -> rolling
+│   │                            #   GitHub release 'template' asset main.json — the human
+│   │                            #   path for the README "Deploy to Azure" button
 │   ├── bootstrap.sh             # ONCE, ON the VM (runs from the streamed scripts tree,
 │   │                            #   D-26c): clone ARTEX @ tag, fetch secrets from KV via
 │   │                            #   managed identity -> /srv/artex/.env, install
@@ -107,9 +110,12 @@ artex-azure/
 │   │                            #   upload + verify; expiry via lifecycle policy (no delete role)
 │   └── pins.txt                 # image@tag -> sha256 digest pins (D-26a); deploy.sh pulls by
 │                                #   digest and refuses unpinned tags
-├── .github/workflows/           # OPTIONAL layer (manual dispatch only)
-│   ├── infra.yml                # dispatch: what-if | apply (OIDC) — mirrors deploy-azure.ps1
-│   └── deploy.yml               # dispatch: tag -> az vm run-command -> deploy.sh
+├── .github/workflows/
+│   ├── publish-template.yml     # D-30: push to main touching main.bicep -> az bicep build ->
+│   │                            #   rolling GitHub release 'template' asset main.json (the
+│   │                            #   README "Deploy to Azure" button source). No Azure access.
+│   ├── infra.yml                # DEFERRED (D-10): dispatch what-if | apply (OIDC)
+│   └── deploy.yml               # DEFERRED (D-10): dispatch tag -> run-command -> deploy.sh
 └── docs/
     ├── ARCHITECTURE.md          # this document
     ├── DECISIONS.md             # decision log

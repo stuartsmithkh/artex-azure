@@ -9,8 +9,8 @@ targetScope = 'resourceGroup'
 
 // ── Parameters ───────────────────────────────────────────────────────────────
 
-@description('Name prefix all resources derive from (D-06).')
-param prefix string
+@description('Name prefix all resources derive from (D-06). Defaults to \'artex\' so the Deploy-to-Azure portal form (D-30) needs no input here; scripts/deploy-azure.ps1 still takes it from main.bicepparam.')
+param prefix string = 'artex'
 
 @description('Short suffix appended to the globally-scoped resource names (storage, Key Vault, Foundry) so they are operator-known and reproducible (D-28). Lowercase alphanumeric, 1-15 chars: the length is enforced here, and the character set is validated by scripts/deploy-azure.ps1 and by Azure at deploy time (Bicep has no regex parameter decorator). These Azure names are GLOBAL, so the suffix must be unique across Azure; the operator chooses it and keeps it stable across redeploys (idempotency). Not a secret — but never a fixed shared value: set your own in main.bicepparam.')
 @minLength(1)
