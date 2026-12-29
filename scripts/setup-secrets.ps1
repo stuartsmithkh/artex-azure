@@ -174,6 +174,46 @@ function Set-KvSecret {
     }
 }
 
+# Key Vault Secrets User is a BUILT-IN role; its GUID is stable across
+# subscriptions/tenants, so the assignment can reference it directly.
+$script:KeyVaultSecretsUserRole = 'a40ae570-6f16-4489-8f58-12d1b043fa4f'
+
+# Idempotently grant the VM's managed identity "Key Vault Secrets User" scoped to
+# ONE secret, so the VM can read that secret and no others (D-20).
+#
+# This lives here rather than in infra/main.bicep because a role assignment
+# scoped to a secret resource cannot resolve at deployment time: the secret does
+# not exist until this script creates it (D-31). The template still creates the
+# container-scoped backup role assignment, which does exist at that point.
+function Ensure-KvSecretRoleAssignment {
+    param(
+        [Parameter(Mandatory)][string] $SecretName,
+        [Parameter(Mandatory)][string] $VaultId,
+        [Parameter(Mandatory)][string] $VmPrincipalId,
+        [Parameter(Mandatory)][string] $SubscriptionId
+    )
+    $secretId = "$VaultId/secrets/$SecretName"
+    $listArgs = @('role', 'assignment', 'list', '--scope', $secretId,
+                  '--query', '[].principalId', '-o', 'tsv')
+    $existing = & az @listArgs 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $ids = @($existing | ForEach-Object { ("$_").Trim() } | Where-Object { $_ })
+        if ($ids -contains $VmPrincipalId) { return $false }
+    }
+    $createArgs = @('role', 'assignment', 'create',
+                    '--scope', $secretId,
+                    '--role', 'Key Vault Secrets User',
+                    '--assignee', $VmPrincipalId,
+                    '--role-definition-id', $script:KeyVaultSecretsUserRole,
+                    '--output', 'none')
+    if ($Subscription) { $createArgs += @('--subscription', $Subscription) }
+    & az @createArgs 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to grant 'Key Vault Secrets User' on secret '$SecretName' to the VM managed identity."
+    }
+    return $true
+}
+
 # Cryptographically secure random string (>= 256 bits), URL-safe (base64url,
 # no padding) so it is safe inside .env values and connection strings.
 function New-RandomSecret {
@@ -281,6 +321,50 @@ if (Test-KvSecretExists -VaultName $kvName -SecretName 'artex-foundry-model') {
     $modelValue = $match[0].name
     Set-KvSecret -VaultName $kvName -SecretName 'artex-foundry-model' -Value $modelValue
     Write-Ok "artex-foundry-model stored: $modelValue"
+}
+
+# ---------------------------------------------------------------------------
+# 4. Per-secret least-privilege grants (D-20). The VM's managed identity gets
+#    "Key Vault Secrets User" scoped to each secret individually — never to the
+#    vault — so a compromised VM can read only the six secrets it needs.
+#
+#    Done here, not in the Bicep template, because a role assignment scoped to a
+#    secret cannot resolve until that secret exists (D-31). Idempotent: existing
+#    assignments are detected and skipped, so re-running is safe.
+# ---------------------------------------------------------------------------
+Write-Step 'VM managed identity access (Key Vault Secrets User, per secret)'
+$vmName = "$prefix-vm"
+$vmArgs = @('vm', 'show', '--name', $vmName, '--resource-group', $ResourceGroup,
+            '--query', 'identity.principalId', '-o', 'tsv')
+if ($Subscription) { $vmArgs += @('--subscription', $Subscription) }
+$vmPrincipalId = (& az @vmArgs 2>$null | Select-Object -First 1) -as [string]
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vmPrincipalId)) {
+    throw "Could not read the managed-identity principalId of VM '$vmName' in '$ResourceGroup'. Has the deployment completed?"
+}
+$vaultId = (& az keyvault show --name $kvName --resource-group $ResourceGroup --query 'id' -o tsv 2>$null) -as [string]
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vaultId)) {
+    throw "Could not resolve the resource id of Key Vault '$kvName'."
+}
+$subscriptionId = if ($Subscription) {
+    $Subscription
+} else {
+    ((& az account show --query 'id' -o tsv 2>$null) -as [string])
+}
+if ([string]::IsNullOrWhiteSpace($subscriptionId)) { throw 'Could not resolve the subscription id.' }
+
+$granted = 0
+foreach ($name in @('artex-pg-password', 'artex-runner-token', 'artex-secret-key',
+                    'artex-foundry-key', 'artex-foundry-endpoint', 'artex-foundry-model')) {
+    if (Ensure-KvSecretRoleAssignment -SecretName $name -VaultId $vaultId `
+            -VmPrincipalId $vmPrincipalId -SubscriptionId $subscriptionId) {
+        Write-Ok "Granted 'Key Vault Secrets User' on '$name' to the VM identity."
+        $granted++
+    }
+}
+if ($granted -eq 0) {
+    Write-Ok 'All six per-secret grants already in place — nothing changed.'
+} else {
+    Write-Ok "Created $granted of 6 per-secret grant(s); the rest already existed."
 }
 
 # ---------------------------------------------------------------------------

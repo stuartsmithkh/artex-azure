@@ -138,6 +138,13 @@ materialises `/srv/artex/.env` from KV including the four Azure AI Foundry / LLM
 
 ### 1.5 (Optional) Wire up GitHub Actions
 
+> **Not implemented.** `scripts/setup-github.ps1` does not exist in this repository yet —
+> the section below records the *intended* design (D-10). Everything in §1.1–1.4 and §2 is
+> complete and self-contained; this layer is optional and nothing depends on it. Until the
+> script lands, the CI identifiers (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+> `AZURE_SUBSCRIPTION_ID`, `ARTEX_SSH_PUBKEY`) would have to be configured by hand in
+> GitHub repo settings, and no deploy workflow exists to consume them.
+
 Only if you want the browser/phone dispatch path:
 
 ```powershell
@@ -190,7 +197,7 @@ Requires `gh auth login`. Idempotent — re-running just replaces the asset.
 pwsh scripts/allow-ip.ps1            # open SSH for your current IP (prints the full
                                      # list of open tmp-ssh-* rules when done)
 # ... work ...
-pwsh scripts/allow-ip.ps1 --remove   # close it again
+pwsh scripts/allow-ip.ps1 -Remove   # close it again
 ```
 
 If your IP changes, re-run `allow-ip.ps1` (it sweeps the stale rule automatically).
@@ -222,12 +229,14 @@ instructions if so.
 
 Nightly at 03:30 via cron as `artex`: `pg_dump -Fc` + tar of `data/` (excluding live
 `pgdata`) **and `keys/`** → uploaded to `artex-backups` via managed identity as **three
-blobs per run** under a timestamped prefix (`<prefix>` = run timestamp, e.g.
-`2026-12-30T0330Z`): `<prefix>/artex.dump`, `<prefix>/artex.keys.tar`,
-`<prefix>/artex.data.tar` → verified (HTTP 200 + size) → local staging deleted. Expiry is
-handled **solely** by the container lifecycle policy (14
-days): the VM MI's custom *Storage Backup Writer* role has **no delete permission**, so a
-compromised VM cannot destroy its own backups. A failed upload writes
+blobs per run** under `artex-db/<ts>/`, where `<ts>` is the run timestamp in UTC
+(e.g. `2026-12-30T033001Z`): `artex-db/<ts>/artex.dump`, `artex-db/<ts>/artex.keys.tar`,
+`artex-db/<ts>/artex.data.tar` → verified (HTTP 200 + size) → local staging deleted. The
+`artex-db/` top level is not cosmetic: it is the container lifecycle policy's `prefixMatch`,
+and expiry is handled **solely** by that policy (14 days) — the VM MI's custom *Storage
+Backup Writer* role has **no delete permission**, so a compromised VM cannot destroy its own
+backups. **If you ever change the upload prefix in `backup.sh`, change `prefixMatch` with
+it**, or backups silently stop expiring. A failed upload writes
 `/srv/artex/backups/backup.failed` and leaves staging intact for inspection.
 
 **Detection is manual** — there is no alerting service in scope. Check the marker file during
@@ -259,11 +268,11 @@ via the lifecycle policy — no script action needed.
    ```bash
    # On the VM, as artex:
    mkdir -p /srv/artex/backups/restore && chmod 700 /srv/artex/backups/restore
-   az storage blob download -c artex-backups -n <prefix>/artex.dump \
+   az storage blob download -c artex-backups -n artex-db/<ts>/artex.dump \
      --account-name <storage> --auth-mode login \
      -o /srv/artex/backups/restore/artex.dump
    chmod 600 /srv/artex/backups/restore/artex.dump
-   az storage blob download -c artex-backups -n <prefix>/artex.keys.tar \
+   az storage blob download -c artex-backups -n artex-db/<ts>/artex.keys.tar \
      --account-name <storage> --auth-mode login \
      -o /srv/artex/backups/restore/artex.keys.tar
    chmod 600 /srv/artex/backups/restore/artex.keys.tar
@@ -292,7 +301,7 @@ via the lifecycle policy — no script action needed.
    records; `pgdata` is excluded from it and already restored above):
 
    ```bash
-   az storage blob download -c artex-backups -n <prefix>/artex.data.tar \
+   az storage blob download -c artex-backups -n artex-db/<ts>/artex.data.tar \
      --account-name <storage> --auth-mode login \
      -o /srv/artex/backups/restore/artex.data.tar
    chmod 600 /srv/artex/backups/restore/artex.data.tar
@@ -309,19 +318,36 @@ via the lifecycle policy — no script action needed.
 
 ### 2.5 Grow the data disk (online, no downtime)
 
+The data disk is formatted **whole-disk** (`mkfs.ext4` with no partition table —
+`infra/cloud-init.yml`), so there is no partition to grow: extend the ext4
+filesystem directly.
+
 ```powershell
 az disk update --name artex-datadisk -g artex-rg --size-gb 512
 ```
 
 ```bash
 ssh artex@<vm-ip>
-sudo growpart /dev/sdc 1
-sudo resize2fs /dev/sdc1
+
+# Let the kernel see the new size before resizing the filesystem.
+# Resolve the data disk the same way cloud-init does (LUN 0), then rescan it:
+sudo sh -c 'echo 1 > /sys/block/$(basename "$(readlink -f /dev/disk/azure/scsi1/lun0)")/device/rescan'
+
+# Whole-disk ext4 — resize2fs on the DISK, not on a partition.
+sudo resize2fs "$(readlink -f /dev/disk/azure/scsi1/lun0)"
+
 df -h /srv/artex
 ```
 
-(The OS disk grows the same way: `az disk update --name <os-disk> --resource-group
-artex-rg --size-gb 256`, then `growpart`/`resize2fs` on its partition; rarely needed.)
+(`lsblk` will not show the new size until the rescan above. If the growth ever
+fails with "device or resource busy" or the size looks unchanged, a reboot also
+picks it up.)
+
+The OS disk is a **different case**: it carries a partition table (`sda1`/`sda15`),
+so it does need `growpart` on the partition first —
+`az disk update --name <os-disk> --resource-group artex-rg --size-gb 256`, then
+`sudo growpart /dev/sda <n>` and `sudo resize2fs /dev/sda<n>` (check `lsblk` for
+the partition number), then the filesystem on top. Rarely needed.
 
 ### 2.6 Rotate a secret
 
@@ -340,8 +366,9 @@ artex-rg --size-gb 256`, then `growpart`/`resize2fs` on its partition; rarely ne
    "<new>" | az keyvault secret set --vault-name <kv> --name artex-pg-password
    ```
 
-2. Re-materialise `.env` on the VM (delete `/srv/artex/.env` and re-run bootstrap, or let
-   `deploy.sh` detect staleness), then restart the affected services.
+2. Re-materialise `.env` on the VM by re-running `bootstrap.sh` (it rewrites `.env` from KV
+   on every run), then restart the affected services. `deploy.sh` does **not** refresh `.env`
+   from KV — it only updates `ARTEX_IMAGE_TAG`.
 3. For `artex-secret-key`: **do not rotate casually** — it protects DB-encrypted secrets.
    Rotate only with a documented plan; losing it loses those secrets.
 4. **Foundry account key** (if renewed — e.g. after a suspected compromise):
@@ -399,7 +426,7 @@ GitHub repo settings. The 90-day purged vault also still bills for retained secr
 | Backup fails | `cat /srv/artex/backups/backup.failed`; MI role assignment intact (`az role assignment list --scope <storage-scope>`); `az storage blob list ... --auth-mode login` works from the VM; disk space in staging. Note: blob **deletion** is lifecycle-policy-only — the MI role has no delete, so "permission denied" on delete attempts is expected, not a bug |
 | Restore: secrets don't decrypt | Wrong/missing `keys/` tar — the dump without `keys/secret.key` is unrecoverable for encrypted fields |
 | LLM calls fail / model errors | `.env` has the four Foundry vars? (`sudo grep ARTEX_LLM /srv/artex/.env` + `OPENAI_API_KEY`); **401s specifically → stale `artex-foundry-key` after a key renewal — rotate per §2.6 step 4**; **429s → TPM rate limit hit (`foundryCapacity` 50 = 50k TPM, D-27) — raise the parameter or reduce ARTEX concurrency; 400s on agent prompts → content-filter policy (`raiPolicyName`) rejecting the prompt**; KV secrets exist (`az keyvault secret list --vault-name <kv>`); Foundry deployment exists and the model is available in the region (`az cognitiveservices account deployment list -g artex-rg --account-name <foundry>`); check panel logs for 4xx/5xx from the endpoint |
-| NSG rule left open | `pwsh scripts/allow-ip.ps1 --remove`; list with `az network nsg rule list -g artex-rg --nsg-name artex-nsg -o table` (rules named `tmp-ssh-*`) |
+| NSG rule left open | `pwsh scripts/allow-ip.ps1 -Remove`; list with `az network nsg rule list -g artex-rg --nsg-name artex-nsg -o table` (rules named `tmp-ssh-*`) |
 | App logs | `docker compose -f ... logs -f artex runner postgres`; host: `journalctl -u cloud-final` for bootstrap issues |
 
 Useful ARTEX docs upstream: `docs/OPS.md`, `docs/SANDBOX.md`, `docs/LANDLOCK.md`,

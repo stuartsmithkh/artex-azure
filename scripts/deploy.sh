@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX deploy / update (step 6 of IMPLEMENTATION.md; RUNBOOK sections 1.3, 2.2).
+# ARTEX deploy / update (RUNBOOK sections 1.3, 2.2).
 #
 # The INSTALLED copy (/srv/artex/deploy.sh, installed by bootstrap.sh) is what
 # `az vm run-command` and day-to-day updates execute — never a streamed repo

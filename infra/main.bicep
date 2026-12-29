@@ -1,9 +1,20 @@
 // ARTEX-on-Azure — infrastructure.
-// Contract: docs/ARCHITECTURE.md ("Azure resources"), docs/DECISIONS.md (D-01..D-27),
-// docs/SECURITY.md. All resources tagged project=artex, managed-by=bicep.
+// Contract: docs/ARCHITECTURE.md ("Azure resources"), docs/DECISIONS.md, docs/SECURITY.md.
+// Top-level resources are tagged project=artex, managed-by=bicep. ARM child resources
+// (subnet, NSG rule, blob container, lifecycle policy, Foundry project/deployment) and
+// role assignments carry no tags of their own — ARM does not propagate parent tags to
+// them, so tagging is a property of the top-level resources only.
 // sshPublicKey is a REQUIRED parameter with no default (D-06): it is passed at deploy
 // time by scripts/deploy-azure.ps1 ($env:ARTEX_SSH_PUBKEY / prompt) or CI (repo secret),
 // and never appears in main.bicepparam or any committed file.
+//
+// Two least-privilege pieces deliberately live OUTSIDE this template (see D-31):
+//   * the custom "Storage Backup Writer" ROLE DEFINITION is subscription-scoped, and
+//     Bicep cannot declare a subscription-scoped resource from a resource-group-scoped
+//     file (BCP139) — scripts/deploy-azure.ps1 creates it idempotently before deploying;
+//   * the per-secret "Key Vault Secrets User" ASSIGNMENTS are scoped to individual KV
+//     secrets, which do not exist until scripts/setup-secrets.ps1 creates them — that
+//     script creates the assignments after storing each secret.
 
 targetScope = 'resourceGroup'
 
@@ -47,7 +58,7 @@ param foundrySku string = 'DataZoneStandard'
 @description('Deployment capacity = TPM rate limit (D-27c: 50 = 50k TPM).')
 param foundryCapacity int = 50
 
-@description('VM admin username (SSH user; cloud-init AllowUsers matches it).')
+@description('VM admin username (SSH user). CONSTRAINT: this default must stay "artex", because infra/cloud-init.yml hardcodes it (AllowUsers, the sudoers drop-in, /srv/artex ownership) and every VM-side script assumes it, because cloud-init is embedded verbatim and cannot be templated. Changing this value requires editing cloud-init.yml and scripts/ to match.')
 param adminUsername string = 'artex'
 
 @description('Operator SSH public key (WALA-injected). REQUIRED — no default, never committed (D-06).')
@@ -408,123 +419,30 @@ resource foundryDeployment 'Microsoft.CognitiveServices/accounts/deployments@202
 // ── Role assignments (least privilege) ──────────────────────────────────────
 
 // Custom "Storage Backup Writer" — upload/read/list blobs, NO delete (D-16).
-// Subscription-scoped definition; assignments are scoped to the backup container.
-// Survives `az group delete` (RUNBOOK §3 orphan note).
-resource backupWriterRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
-  name: '7d9f8a2e-4b6c-4e1a-9c3d-5f8e2a6b9c10'
-  properties: {
-    roleName: 'ARTEX Storage Backup Writer'
-    description: 'Upload/read/list blobs on the ARTEX backup container. No delete — a compromised VM cannot destroy its own backups (D-16).'
-    type: 'CustomRole'
-    assignableScopes: [
-      subscription().subscriptionId
-    ]
-    permissions: [
-      {
-        dataActions: [
-          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read' // read + list + download
-          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write' // create / overwrite / block upload
-        ]
-        notDataActions: []
-        notActions: []
-      }
-    ]
-  }
-}
+// The DEFINITION is subscription-scoped and is created idempotently by
+// scripts/deploy-azure.ps1 (Bicep cannot declare one from an RG-scoped file,
+// BCP139); only the ASSIGNMENT lives here, scoped to the backup container.
+// Because the definition sits at subscription scope it survives `az group delete`
+// (RUNBOOK §3 orphan note) — re-creating the role definition is a no-op.
+var backupWriterRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '7d9f8a2e-4b6c-4e1a-9c3d-5f8e2a6b9c10'
+)
 
 // VM MI → Storage Backup Writer, scoped to the backup CONTAINER (D-16).
 resource backupWriterAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: backupContainer
-  name: guid(vm.id, backupWriterRole.id, backupContainerName)
+  name: guid(vm.id, backupWriterRoleId, backupContainerName)
   properties: {
-    roleDefinitionId: backupWriterRole.id
+    roleDefinitionId: backupWriterRoleId
     principalId: vm.identity.principalId
     principalType: 'ServicePrincipal'
   }
 }
 
-// VM MI → Key Vault Secrets User, scoped PER SECRET (the six secrets below, D-20).
-// Bicep requires a resource reference for `scope` and resource arrays only
-// accept `for` loops, so each assignment is an explicit declaration — one per
-// secret, no loop.
-var keyVaultSecretsUserRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a40ae570-6f16-4489-8f58-12d1b043fa4f') // built-in: Key Vault Secrets User
+// VM MI → Key Vault Secrets User, scoped PER SECRET (D-20), is NOT declared here:
+// the six secrets are created by scripts/setup-secrets.ps1 AFTER this template runs,
+// so a role assignment scoped to one of them cannot resolve at deploy time (D-31).
+// setup-secrets.ps1 creates each assignment immediately after storing its secret,
+// preserving the same per-secret least-privilege scoping.
 
-resource kvSecretPgPassword 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-pg-password'
-}
-resource kvSecretRunnerToken 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-runner-token'
-}
-resource kvSecretSecretKey 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-secret-key'
-}
-resource kvSecretFoundryKey 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-foundry-key'
-}
-resource kvSecretFoundryEndpoint 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-foundry-endpoint'
-}
-resource kvSecretFoundryModel 'Microsoft.KeyVault/vaults/secrets@2024-04-01-preview' existing = {
-  parent: keyVault
-  name: 'artex-foundry-model'
-}
-
-resource kvSecretsUserAssignPgPassword 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretPgPassword
-  name: guid(keyVault.id, 'artex-pg-password', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource kvSecretsUserAssignRunnerToken 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretRunnerToken
-  name: guid(keyVault.id, 'artex-runner-token', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource kvSecretsUserAssignSecretKey 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretSecretKey
-  name: guid(keyVault.id, 'artex-secret-key', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource kvSecretsUserAssignFoundryKey 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretFoundryKey
-  name: guid(keyVault.id, 'artex-foundry-key', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource kvSecretsUserAssignFoundryEndpoint 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretFoundryEndpoint
-  name: guid(keyVault.id, 'artex-foundry-endpoint', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource kvSecretsUserAssignFoundryModel 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: kvSecretFoundryModel
-  name: guid(keyVault.id, 'artex-foundry-model', 'KeyVaultSecretsUser')
-  properties: {
-    roleDefinitionId: keyVaultSecretsUserRole
-    principalId: vm.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}

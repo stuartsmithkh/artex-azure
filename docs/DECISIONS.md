@@ -37,7 +37,7 @@ no Caddy/Traefik.
 
 **Decision:** The NSG has **zero inbound rules** at provision time.
 `scripts/allow-ip.ps1` detects the operator's current public IP and creates a temporary rule
-allowing TCP 22 from it; `--remove` deletes it; stale temporary rules are swept on the next run.
+allowing TCP 22 from it; `-Remove` deletes it; stale temporary rules are swept on the next run.
 
 **Why:** The VM is unreachable from the internet by default. Access is granted per session to
 a known IP, and the only service reachable is SSH with key-only auth.
@@ -48,7 +48,7 @@ a known IP, and the only service reachable is SSH with key-only auth.
 
 **Known limitation:** Azure NSG rules do not expire natively. "Expiry" is lazy — rules are
 tagged with creation time and swept on the next `allow-ip.ps1` run. True auto-expiry would
-need Logic Apps/Automation, deliberately excluded for simplicity. Forgetting `--remove`
+need Logic Apps/Automation, deliberately excluded for simplicity. Forgetting `-Remove`
 leaves a rule; key-only auth + fail2ban contain it.
 
 ## D-05 — Dynamic public IP
@@ -105,8 +105,8 @@ LRS single-region blob. Accepted in SECURITY.md.
 
 ## D-10 — GitHub Actions optional, manual dispatch only
 
-**Decision:** Workflows exist only if the owner wants them; `workflow_dispatch` only (no
-push-triggered deploys). Every workflow action has a local `az` CLI equivalent
+**Decision:** Workflows are optional and exist only where they add value;
+`workflow_dispatch` only (no push-triggered deploys). Every workflow action has a local `az` CLI equivalent
 (`deploy-azure.ps1`, `az vm run-command`).
 
 **Why:** The local path must be proven and complete first; CI is a convenience, not a
@@ -355,7 +355,7 @@ rotation:** set secret values via `az keyvault secret set --file` (0600 temp) or
 22/tcp`** before enabling default-deny inbound, or first-boot SSH is cut. (d) The VM image
 reference is publisher `Canonical` / offer `0001-com-ubuntu-server-noble` / sku `24_04-lts-gen2`;
 `allowExtensionOperations` is an **image feature, not a VM property**, so it is removed from the
-VM spec. (e) The IMPLEMENTATION.md grep audit **whitelists `DECISIONS.md`** so the legitimate
+VM spec. (e) The repo grep audit (AGENTS.md → Verification) **whitelists `DECISIONS.md`** so the legitimate
 historical "Blob Data Contributor" references in D-08/D-11 are not false-flagged (D-16 supersedes
 them).
 
@@ -409,7 +409,7 @@ Docker requires, and IMDS isolation is enforced by the explicit `DOCKER-USER` dr
 the FORWARD policy. §1.4's scan-egress test is the gate.
 
 (g) **Wording hygiene (no behaviour change):** ARCHITECTURE's "version pin lives in exactly
-two places" corrected (the pin now also lives in `pins.txt`); the IMPLEMENTATION grep audit
+two places" corrected (the pin now also lives in `pins.txt`); the repo grep audit
 scope clarified to *pinning usage* (`:0.7.2` image refs, `-Tag 0.7.2`) rather than historical
 prose ("verified against upstream 0.7.2" stays legitimate); D-13's "scp" wording marked
 superseded (above); D-20 notes the Foundry project is UI-only (above); `setup-secrets.ps1`
@@ -441,7 +441,7 @@ system — discovered credentials, target topology, exploit output — and the p
 is sovereignty (D-01…D-25). Sweden Central supports `gpt-6-luna` Data Zone Standard (verify
 at apply time). (c) **Capacity** — `foundryCapacity` default **`50`** = **50,000 TPM**. Under
 Foundry's quota model (RM API ≥ `2023-05-01`) the deployment's `capacity` field *is* the rate
-limit: `1` = 1,000 TPM, `50` = 50,000 TPM. Deliberately conservative — the owner will read
+limit: `1` = 1,000 TPM, `50` = 50,000 TPM. Deliberately conservative — read
 the real limits off the live deployment (`az cognitiveservices account list-models`,
 `az cognitiveservices usage list --location <region>`) and tune. (d) **Cost wording
 corrected** — D-20's "bounded by the deployment's capacity" overstates: the TPM cap bounds
@@ -464,7 +464,7 @@ against the live deployment, not a committed ceiling.
 **Rejected:** (a) `GlobalStandard` — better quota and first-launch access, but prompts
 processed in any Azure region; rejected on data-residency grounds for this workload;
 (b) `DataZoneProvisionedManaged` (PTU) — reserved hourly capacity is wrong for a bursty
-single-tenant platform; (c) DeepSeek-V4.1-Flash-1017 — evaluated, then dropped by the owner
+single-tenant platform; (c) DeepSeek-V4.1-Flash-1017 — evaluated, then dropped
 in favour of GPT-6 Luna; (d) a separate "long-context" deployment — none exists; the 1.05M
 window is one model with context-tier pricing.
 
@@ -563,20 +563,20 @@ app/skills` instead of the override mount — same effect but an extra invisible
 
 ## D-30 — "Deploy to Azure" button via a generated rolling GitHub release
 
-**Context.** The owner wants a README "Deploy to Azure" button so a third party
-can deploy their own instance into their own subscription through the Azure
-Portal, with a minimal parameter form. Constraints: Bicep stays the source of
-truth; the repo will be made public later (not yet); no restructuring of the
-infrastructure.
+**Context.** A README "Deploy to Azure" button lets a third party deploy
+their own instance into their own subscription through the Azure Portal, with a
+minimal parameter form. Constraints: Bicep stays the source of truth; no
+restructuring of the infrastructure.
 
 **Verified facts.**
 - The Microsoft "Deploy to Azure" button only fetches **ARM JSON** from a
   publicly reachable HTTPS URI (MS Learn: *Deploy to Azure button*); remote
   Bicep is explicitly unsupported (open requests Azure/bicep #2369, #7168).
   A compiled template step is therefore unavoidable.
-- The portal fetches the template **anonymously**, so a private repo cannot
-  serve it — hence the owner's plan to make the repo public (button live on
-  that flip; until then the CLI path in the README is the supported one).
+- The portal fetches the template **anonymously**, so the repository must be
+  **public** for the button to work. If it is private, or the `template`
+  release asset is missing, the portal fetch fails and the CLI path in the
+  README is the supported one.
 - `infra/main.bicep` is already button-friendly: `targetScope = 'resourceGroup'`,
   no secrets in the template (KV secrets are generated post-deploy by
   `setup-secrets.ps1`; the Foundry key/endpoint/model are fetched, not set),
@@ -594,8 +594,9 @@ infrastructure.
    (already gitignored); Bicep remains the single source of truth.
 2. **No secrets, no Azure access in CI.** `az bicep build` is offline
    compilation; the workflow uses only `GITHUB_TOKEN` with `contents: write`.
-   This is deliberately separate from the deferred step-9 deploy layer
-   (D-10): no OIDC, no `production` environment, no subscription access.
+   This is deliberately separate from the optional GitHub deploy layer
+   (D-10, not implemented): no OIDC, no `production` environment, no
+   subscription access.
 3. **Minimal form:** `param prefix` gains a default `= 'artex'` (matching
    `main.bicepparam`) so the portal shows only two required fields —
    `resourceSuffix` (D-28 guidance already in its description) and
@@ -628,3 +629,64 @@ redirect (302 → signed asset URL) when fetching anonymously. If the portal
 ever fails to fetch that URL, the fallback is to also publish the JSON to a
 `raw.githubusercontent.com` path (requires committing or Pages-hosting it);
 record a superseding entry if that fallback is ever needed.
+
+## D-31 — Role definitions and secret-scoped assignments live in the operator scripts, not the template
+
+**Context.** A pre-deploy review of the whole tree found two things in
+`infra/main.bicep` that would have failed the **first** `az deployment group create`:
+
+1. The custom *Storage Backup Writer* role **definition**
+   (`Microsoft.Authorization/roleDefinitions`) was declared in a
+   `targetScope = 'resourceGroup'` file with
+   `assignableScopes: [subscription().subscriptionId]`. A role definition is a
+   **subscription-scoped** resource. Bicep cannot express that from an
+   RG-scoped file — adding the correct `scope: subscription()` is rejected at
+   build time with **BCP139** ("You must use modules to deploy resources to a
+   different scope"), and omitting it leaves the resource with no scope, which
+   ARM cannot place in a resource group.
+2. Six `Microsoft.Authorization/roleAssignments` were scoped to individual Key
+   Vault **secrets** (`artex-pg-password`, `artex-runner-token`,
+   `artex-secret-key`, `artex-foundry-key`, `artex-foundry-endpoint`,
+   `artex-foundry-model`). Those secrets are created **after** the deployment,
+   by `scripts/setup-secrets.ps1` (D-19b/D-20 — values are generated
+   operator-side and must never exist in a template or a repo). A role
+   assignment scoped to a secret resource therefore cannot resolve at deploy
+   time: the scope does not exist yet. This also contradicted the ordering in
+   RUNBOOK §1.1 (apply) → §1.2 (setup-secrets).
+
+**Decision.** Split ownership by *when the thing can exist*:
+
+- **`infra/main.bicep`** keeps only resource-group-scoped resources, including
+  the container-scoped backup role **assignment**. It references the custom role
+  definition by its fixed GUID through
+  `subscriptionResourceId('Microsoft.Authorization/roleDefinitions', …)` —
+  the same pattern already used for the built-in *Key Vault Secrets User* role.
+- **`scripts/deploy-azure.ps1`** creates the role **definition** before
+  deploying, idempotently (`az role definition show` → create only if absent).
+  Because it is subscription-scoped it also survives `az group delete`, which
+  is exactly the orphan behaviour RUNBOOK §3 already documented.
+- **`scripts/setup-secrets.ps1`** creates each per-secret *Key Vault Secrets
+  User* **assignment** immediately after ensuring that secret exists, detecting
+  and skipping assignments already present. The least-privilege guarantee is
+  unchanged: still one assignment per secret, never one per vault (D-20) — only
+  the creator moved.
+
+**Why.** Both changes preserve the security property exactly (per-secret
+scoping, no-delete backup role) while making a first deploy possible. Putting
+the missing pieces in the scripts that already own the prerequisite resources
+is the smallest change; the alternatives were worse.
+
+**Rejected:** (a) moving the whole template to `targetScope = 'subscription'`
+— a large restructuring for one resource, and it changes the resource-group
+boundary the rest of the design assumes; (b) a nested subscription-scoped Bicep
+module — works, but adds a module file and a second deployment surface to keep
+in sync for a single role definition; (c) granting *Key Vault Secrets User* on
+the whole vault instead of per secret — simpler, but it would let a compromised
+VM read any secret later added to the vault, reversing D-20; (d) creating
+placeholder secrets in the template so the assignments resolve — it would put
+deploy-time secret resources in ARM state that `setup-secrets.ps1` then has to
+"never regenerate" around.
+
+**Note.** This entry supersedes the placement (not the substance) of the
+per-secret assignments and the custom role definition described in earlier
+entries. Their rationale stands; only *where* they are declared changed.

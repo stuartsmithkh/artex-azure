@@ -33,7 +33,10 @@ checkouts or parent repositories are assumed.
 
 ## Azure resources
 
-Single resource group; all resources tagged `project=artex`, `managed-by=bicep`.
+Single resource group. Top-level resources are tagged `project=artex`, `managed-by=bicep`;
+ARM child resources (subnets, NSG rules, containers, lifecycle policies, Foundry
+projects/deployments) and role assignments carry no tags — ARM does not propagate parent
+tags to them.
 
 | Resource | Spec |
 |---|---|
@@ -48,7 +51,7 @@ Single resource group; all resources tagged `project=artex`, `managed-by=bicep`.
 | Key Vault | Standard, RBAC authorization, purge protection, 90-day soft delete; secrets `artex-pg-password`, `artex-runner-token`, `artex-secret-key`, `artex-foundry-key`, `artex-foundry-endpoint`, `artex-foundry-model` (values written by `setup-secrets.ps1`, never by Bicep) |
 | Storage account | Standard_LRS, `allowBlobPublicAccess: false`, `minimumTlsVersion: TLS1_2`, `allowSharedKeyAccess: false` (forces managed-identity access — shared keys cannot exist), blob container `artex-backups`, lifecycle policy expires blobs after 14 days |
 | **Azure AI Foundry** | `Microsoft.CognitiveServices/accounts` (kind `AIServices`) + project `artex` + model deployment named after the model (default `gpt-6-luna` @ `2026-09-22`, format `OpenAI`, `DataZoneStandard` — EU data zone processing, capacity `50` = 50k TPM). Model availability and quota are region-dependent — verify before apply (D-20, D-27) |
-| Role assignments | VM MI → custom *Storage Backup Writer* role (upload/read/list blobs, **no delete**) scoped to the **backup container**; VM MI → *Key Vault Secrets User* scoped **per secret** (the six values above). Both declared in Bicep |
+| Role assignments | VM MI → custom *Storage Backup Writer* role (upload/read/list blobs, **no delete**) scoped to the **backup container** (declared in Bicep); VM MI → *Key Vault Secrets User* scoped **per secret** (the six values above; declared in `setup-secrets.ps1`, because a secret-scoped assignment cannot resolve before the secret exists — D-31). The custom role **definition** is subscription-scoped and is created idempotently by `deploy-azure.ps1` (D-31) |
 
 ## VM data disk layout
 
@@ -77,6 +80,8 @@ OS disk.
 artex-azure/
 ├── .gitignore                   # blocks .env files + temp deploy artefacts from staging
 ├── .gitattributes               # *.sh/pins.txt forced LF (never CRLF-streamed to the VM)
+├── README.md                    # public face: what this is, quick start, "Deploy to Azure" button
+├── AGENTS.md                    # current state, hard constraints, verification, update plan
 ├── infra/
 │   ├── main.bicep               # all resources + orchestration (VM, MI, KV, storage,
 │   │                            #   Foundry account/project/deployment, role
@@ -91,9 +96,10 @@ artex-azure/
 │   ├── setup-secrets.ps1        # LOCAL, ONE-TIME: generate + store the three ARTEX secrets
 │   │                            #   + fetch the Foundry key/endpoint/model into Key Vault
 │   │                            #   (idempotent; never regenerates)
-│   ├── setup-github.ps1         # LOCAL, ONE-TIME (optional GitHub layer): Entra app +
-│   │                            #   OIDC federated credential + repo secrets; derives the
-│   │                            #   repo slug from the git remote / gh (or -Repo owner/name)
+│   ├── setup-github.ps1         # NOT YET IMPLEMENTED — optional GitHub layer (D-10): Entra
+│   │                            #   app + OIDC federated credential + repo secrets. Referenced
+│   │                            #   by RUNBOOK §1.5 as the intended design; the script does not
+│   │                            #   exist yet, so that section cannot be run as written.
 │   ├── allow-ip.ps1             # LOCAL: add/remove temporary SSH NSG rule for the
 │   │                            #   caller's current public IP
 │   ├── publish-template.ps1     # LOCAL (D-30, optional): compile main.bicep -> rolling
@@ -114,8 +120,8 @@ artex-azure/
 │   ├── publish-template.yml     # D-30: push to main touching main.bicep -> az bicep build ->
 │   │                            #   rolling GitHub release 'template' asset main.json (the
 │   │                            #   README "Deploy to Azure" button source). No Azure access.
-│   ├── infra.yml                # DEFERRED (D-10): dispatch what-if | apply (OIDC)
-│   └── deploy.yml               # DEFERRED (D-10): dispatch tag -> run-command -> deploy.sh
+│   ├── infra.yml                # NOT IMPLEMENTED (D-10): dispatch what-if | apply (OIDC)
+│   └── deploy.yml               # NOT IMPLEMENTED (D-10): dispatch tag -> run-command -> deploy.sh
 └── docs/
     ├── ARCHITECTURE.md          # this document
     ├── DECISIONS.md             # decision log
@@ -253,11 +259,13 @@ exists anywhere in the system.
   without it the dump's encrypted secrets are unrecoverable. **Consequence:** backup blobs
   therefore contain the app keys and the full database dump (accepted risk, SECURITY.md / D-24);
   `.env` is *not* included.
-- **Where:** blob container `artex-backups`, one date-stamped prefix per night, uploaded with
-  `az storage blob upload --auth-mode login` and verified (HTTP 200 + size) before the local
-  staging copy is deleted. The VM MI's storage role is a **custom "Storage Backup Writer"**
-  (write/read/list, **no delete**) declared in Bicep, so a compromised VM cannot destroy its
-  own backups — only the 14-day lifecycle policy and an operator can delete blobs.
+- **Where:** blob container `artex-backups`, one `artex-db/<ts>/` prefix per night (`<ts>` =
+  UTC run timestamp), uploaded with `az storage blob upload --auth-mode login` and verified
+  (HTTP 200 + size) before the local staging copy is deleted. The `artex-db/` top level is
+  the lifecycle policy's `prefixMatch` — change one and you must change the other, or backups
+  silently stop expiring. The VM MI's storage role is a **custom "Storage Backup Writer"**
+  (write/read/list, **no delete**), so a compromised VM cannot destroy its own backups — only
+  the 14-day lifecycle policy and an operator can delete blobs.
 - **Rotation:** blobs older than 14 days deleted by the container lifecycle policy (the script
   no longer deletes — its role cannot); a failed upload writes `backup.failed` and leaves
   staging intact. **Detection is manual**: there is no alerting service in scope, so a failed
@@ -272,8 +280,9 @@ exists anywhere in the system.
 
 - **Infra:** Bicep is declarative; `what-if` before every apply; unchanged re-runs are no-ops.
 - **App:** `deploy.sh` is idempotent (fetch tag, pull, up, health-check). Re-running never
-  regenerates secrets; `.env` is only (re)created from KV if absent or stale; KV values are
-  never regenerated.
+  regenerates secrets; `bootstrap.sh` **rewrites** `.env` from KV on every run (the values are
+  unchanged unless a secret was rotated — KV values are never regenerated). `deploy.sh`
+  itself only edits `ARTEX_IMAGE_TAG` in `.env`; it does not re-read KV.
 - **Secrets:** `setup-secrets.ps1` skips secrets that already exist; KV soft-delete and purge
   protection guard against accidents.
 - **Backups:** `backup.sh` is idempotent (staging cleaned, upload verified, failure marker

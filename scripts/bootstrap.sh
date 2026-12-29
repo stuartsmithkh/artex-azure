@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX VM bootstrap (step 5 of IMPLEMENTATION.md; RUNBOOK section 1.3).
+# ARTEX VM bootstrap (RUNBOOK section 1.3).
 #
 # Runs ONCE per VM as root, from the streamed scripts tree:
 #   sudo bash /srv/artex/src/bootstrap.sh -Suffix <suffix> -Tag <tag>
@@ -38,11 +38,23 @@ EOF
 SUFFIX=""
 TAG="$DEFAULT_TAG"
 PREFIX="$DEFAULT_PREFIX"
+
+# Consume a flag plus its value. A trailing flag with no value is a usage
+# error, not a silent `shift` failure (which under `set -e` exits 1 with no
+# message at all).
+need_value() {
+  local flag="$1"
+  if [ $# -lt 2 ] || [ -z "$2" ]; then
+    echo "ERROR: $flag requires a value." >&2
+    usage
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    -Suffix) SUFFIX="${2:-}"; shift 2 ;;
-    -Tag)    TAG="${2:-}";    shift 2 ;;
-    -Prefix) PREFIX="${2:-}"; shift 2 ;;
+    -Suffix) need_value "$@"; SUFFIX="$2"; shift 2 ;;
+    -Tag)    need_value "$@"; TAG="$2";    shift 2 ;;
+    -Prefix) need_value "$@"; PREFIX="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage ;;
   esac
@@ -90,7 +102,10 @@ chmod 700 "$BASE/keys"
 # ---------------------------------------------------------------- ARTEX clone
 if [ -d "$BASE/app/.git" ]; then
   log "ARTEX clone exists — fetching tag $TAG (idempotent refresh)."
-  git -C "$BASE/app" fetch --depth 1 --tags origin "tag $TAG" \
+  # Explicit refspec, not `tag <name>`: a shallow clone has no remote-tracking
+  # refs for tags, and git rejects the `tag X` form against a bare refspec
+  # ("fatal: invalid refspec"). This is the same form deploy.sh uses.
+  git -C "$BASE/app" fetch --depth 1 --tags origin "refs/tags/$TAG:refs/tags/$TAG" \
     || die "git fetch of tag $TAG failed in $BASE/app."
   git -C "$BASE/app" checkout --force "$TAG" \
     || die "git checkout $TAG failed in $BASE/app."
@@ -117,7 +132,10 @@ get_secret() { # get_secret <kv-name> -> value on stdout
 }
 
 log "Writing ${BASE}/.env from Key Vault (0600, artex:artex)."
+# The staging file holds six plaintext secrets. Clean it up on EVERY exit path —
+# a die() part-way through the block below must not leave them in /tmp.
 ENV_TMP="$(mktemp)"
+trap '[ -n "${ENV_TMP:-}" ] && rm -f "$ENV_TMP" || true' EXIT
 {
   echo "# Managed by bootstrap.sh from Key Vault '${KV_VAULT}' — do not edit by hand."
   echo "# Re-running bootstrap rewrites this file; secrets themselves are never regenerated (D-06)."
@@ -132,7 +150,7 @@ ENV_TMP="$(mktemp)"
   echo "ARTEX_IMAGE_TAG=${TAG}"
 } > "$ENV_TMP"
 install -m 600 -o artex -g artex "$ENV_TMP" "$BASE/.env"
-rm -f "$ENV_TMP"
+# ENV_TMP is removed by the EXIT trap above on every path, including die().
 
 # ------------------------------------------------- naming conf for backup.sh
 # .env stays pure compose input; deployment names backup.sh cannot derive go

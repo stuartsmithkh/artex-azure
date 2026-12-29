@@ -33,7 +33,7 @@ exfiltration from disk, backups, or CI.
 - **NSG ships closed to the internet:** the only inbound rule is the Azure platform fabric
   `168.63.129.0/24` (wire server / VM agent / run-command channel — Azure-owned, not
   internet-reachable, required for the deploy path; D-21). SSH (22) is opened on demand per
-  operator IP by `allow-ip.ps1` and removed with `--remove`.
+  operator IP by `allow-ip.ps1` and removed with `-Remove`.
 - **App access is an SSH tunnel:** `ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>` →
   `http://localhost:8787`. Encryption and authentication come from SSH; nothing else listens
   on a public interface.
@@ -97,7 +97,7 @@ Isolation layers, in order:
 | ARTEX-native (first line) | ephemeral per-task worker containers; Landlock FS policy in `enforce` mode; no-new-privileges; egress proxy that **denies by default** and already blocks `169.254.169.254`, `168.63.129.16`, RFC1918, loopback and link-local at the proxy layer (verified against upstream `docs/SANDBOX.md`); workers never connect directly; `docker.sock` held only by the runner |
 | Host (this repo) | IMDS/host-agent iptables drops for bridge traffic — defence-in-depth beneath the proxy; closed NSG; SSH-key-only; fail2ban; ufw |
 | Identity | VM MI token reachable only from host processes and bridge-attached containers that the iptables drops block; see the trust boundary below for the one exception |
-| Files | `.env` 0600 owned by `artex`; data dirs permissioned; secrets never in repo/CI/logs/backups |
+| Files | `.env` 0600 owned by `artex`; data dirs permissioned; secrets never in the repo, never in CI, never in logs. **Backup blobs are the documented exception** — they carry `keys/` and the `pg_dump` by necessity (see the trust-boundary note below and the accepted-risk register) |
 
 ### Trust boundary — what the firewall does not cover
 
@@ -158,7 +158,7 @@ Invariants:
 | Backup scope | Logical only (dump + keys + data tar), 14-day window, LRS single-region blob; no disk snapshots, no Azure Backup vault | ~$0 cost and simplicity vs faster full-disk RTO consciously traded (D-08); restore procedure tested occasionally per RUNBOOK.md |
 | Outbound scanning from Azure | ARTEX workers emit real pentest traffic from an Azure IP; expect target rate-limits, abuse reports, possibly Azure-side reports | Out of scope to solve; documented for the operator |
 | Dynamic IPs | Operator IP moves break NSG rules (re-run `allow-ip.ps1`); VM IP moves on rebuild (re-provision) | Documented; both are one-command fixes |
-| Leftover SSH rule | Forgetting `--remove` leaves a temp rule | Key-only auth + fail2ban contain it; rules swept on next script run |
+| Leftover SSH rule | Forgetting `-Remove` leaves a temp rule | Key-only auth + fail2ban contain it; rules swept on next script run |
 | Backup blob contents | Blobs contain `keys/` (incl. `jwt.key`, `secret.key`) **and the full `pg_dump`** — the database and its keys travel together; `.env` is not included | Unavoidable: the dump without `keys/` is unrecoverable, so restorability requires the keys. Blobs are access-controlled via MI only (no public access, no shared keys); the MI role has **no delete** (D-16); 14-day lifecycle expiry. Recorded in D-24 |
 | `docker.sock` trust boundary | A compromised panel or runner is host root and can reach IMDS via a host-network container; the bridge iptables drops do not cover it | Architectural property of ARTEX (runner must hold the socket); mitigated operationally — loopback bind, SSH-key-only, closed NSG, app-level auth, pinned verified tags. See "Trust boundary" above |
 | Silent backup failure | `backup.sh` failures surface only via a marker file and empty staging dir — detected only when someone SSHes in and looks | No alerting service is in scope (hard constraint). Accepted: check `backup.failed` during any SSH session; restore procedure is exercised occasionally per RUNBOOK.md |

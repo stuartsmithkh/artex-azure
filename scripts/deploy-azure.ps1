@@ -172,6 +172,63 @@ if ($LASTEXITCODE -eq 0) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to create resource group '$ResourceGroup'." }
     Write-Ok "Created resource group '$ResourceGroup' in $location."
 }
+
+# ---------------------------------------------------------------------------
+# Ensure the custom "Storage Backup Writer" role DEFINITION exists.
+#
+# This is a SUBSCRIPTION-scoped resource, so it cannot be declared in
+# infra/main.bicep: that file is targetScope = 'resourceGroup', and Bicep
+# rejects `scope: subscription()` inside it (BCP139). The template therefore
+# references the definition by its fixed GUID and this script creates it
+# idempotently before deploying.
+#
+# Role: upload/read/list blobs on the backup container, NO delete — a compromised
+# VM cannot destroy its own backups (D-16). Expiry is the container lifecycle
+# policy's job. Because the definition lives at subscription scope it also
+# survives `az group delete`, so re-creating it on a later deploy is a no-op.
+# ---------------------------------------------------------------------------
+Write-Step 'Ensuring the Storage Backup Writer role definition exists'
+$backupWriterRoleId = '7d9f8a2e-4b6c-4e1a-9c3d-5f8e2a6b9c10'
+$rdArgs = @('role', 'definition', 'show', '--name', $backupWriterRoleId, '--output', 'none')
+if ($Subscription) { $rdArgs += @('--subscription', $Subscription) }
+& az @rdArgs 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Ok "Role definition 'ARTEX Storage Backup Writer' already exists."
+} else {
+    $rdJson = @'
+{
+  "roleName": "ARTEX Storage Backup Writer",
+  "description": "Upload/read/list blobs on the ARTEX backup container. No delete - a compromised VM cannot destroy its own backups (D-16).",
+  "type": "CustomRole",
+  "isCustom": true,
+  "permissions": [
+    {
+      "actions": [],
+      "notActions": [],
+      "dataActions": [
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"
+      ],
+      "notDataActions": []
+    }
+  ]
+}
+'@
+    $rdTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('.artex-role-' + [guid]::NewGuid().ToString('N') + '.json')
+    try {
+        [System.IO.File]::WriteAllText($rdTemp, $rdJson, (New-Object System.Text.UTF8Encoding($false)))
+        $rdCreateArgs = @('role', 'definition', 'create', '--name', $backupWriterRoleId, '--role-definition', "@$rdTemp", '--output', 'none')
+        if ($Subscription) { $rdCreateArgs += @('--subscription', $Subscription) }
+        & az @rdCreateArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create the 'ARTEX Storage Backup Writer' role definition. Creating custom roles requires the User Access Administrator or Contributor role with role-assignment rights on the subscription."
+        }
+        Write-Ok "Created role definition 'ARTEX Storage Backup Writer' ($backupWriterRoleId)."
+    } finally {
+        if (Test-Path -LiteralPath $rdTemp) { Remove-Item -LiteralPath $rdTemp -Force }
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Build the temporary params file: the committed non-secret defaults PLUS the
 # SSH public key. The committed file must never contain the key (D-06), so we

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# ARTEX backup (step 7 of IMPLEMENTATION.md; RUNBOOK section 2.3).
+# ARTEX backup (RUNBOOK section 2.3).
 #
 # Runs nightly at 03:30 via cron as `artex` (installed by bootstrap.sh) and
 # can be run manually by artex or root.
 #
-# Produces THREE blobs per run under a timestamp prefix (RUNBOOK 2.3):
-#   <run>/<ts>/artex.dump       pg_dump -Fc of the database
-#   <run>/<ts>/artex.keys.tar   /srv/artex/keys (panel encryption keys)
-#   <run>/<ts>/artex.data.tar   /srv/artex/data (excluding live pgdata)
+# Produces THREE blobs per run under a timestamped prefix inside the lifecycle
+# policy's 'artex-db/' prefix (RUNBOOK 2.3):
+#   artex-db/<ts>/artex.dump       pg_dump -Fc of the database
+#   artex-db/<ts>/artex.keys.tar   /srv/artex/keys (panel encryption keys)
+#   artex-db/<ts>/artex.data.tar   /srv/artex/data (excluding live pgdata)
 #
 # Uploads via the VM managed identity (az ... --auth-mode login), verifies each
 # blob exists with matching size, then deletes local staging. NO blob deletion
@@ -104,7 +105,11 @@ upload_and_verify() { # upload_and_verify <local-file> <blob-name>
     || fail "Size mismatch for $blob: uploaded $size bytes, remote reports ${remote:-<none>}."
 }
 
-BLOB_PREFIX="$RUN_TS"
+# Must live under the storage lifecycle policy's prefixMatch (infra/main.bicep):
+# blobs outside 'artex-db/' never expire, and expiry is the VM MI's ONLY
+# delete path (its backup role has no delete permission — D-16). Changing this
+# literal silently disables 14-day retention.
+BLOB_PREFIX="artex-db/$RUN_TS"
 upload_and_verify "$STAGING/artex.dump"     "${BLOB_PREFIX}/artex.dump"
 upload_and_verify "$STAGING/artex.keys.tar" "${BLOB_PREFIX}/artex.keys.tar"
 upload_and_verify "$STAGING/artex.data.tar" "${BLOB_PREFIX}/artex.data.tar"

@@ -34,7 +34,8 @@ Ansible, no Bastion — and every operation has a local `az` CLI path.
 - **Nightly encrypted backups** — `pg_dump` + `keys/` + `data/` tars to blob storage via
   managed identity, with a 14-day lifecycle policy.
 - **Hardened host** — IMDS/host-agent isolation for Docker bridge traffic, `ufw` mirroring the
-  NSG, loopback-only binding, append-only audit, secrets redacted from logs.
+  NSG, key-only SSH for a single user, `fail2ban`, automatic security updates, and a
+  loopback-only app bind.
 
 ## Architecture
 
@@ -74,8 +75,9 @@ pwsh scripts/setup-secrets.ps1
 # 3. Open SSH for your current IP
 pwsh scripts/allow-ip.ps1
 
-# 4. Bootstrap the app (whole scripts/ tree streamed over SSH stdin — no /tmp copies)
-tar -C scripts -czf - . | ssh artex@<vm-ip> "sudo mkdir -p /srv/artex/src && sudo tar -xzf - -C /srv/artex/src && sudo bash /srv/artex/src/bootstrap.sh"
+# 4. Bootstrap the app (whole scripts/ tree streamed over SSH stdin — no /tmp copies).
+#    -Suffix must be the same resourceSuffix you provisioned with; -Tag pins the ARTEX release.
+tar -C scripts -czf - . | ssh artex@<vm-ip> "sudo mkdir -p /srv/artex/src && sudo tar -xzf - -C /srv/artex/src && sudo bash /srv/artex/src/bootstrap.sh -Suffix <suffix> -Tag v0.7.2"
 
 # 5. Tunnel in and browse http://localhost:8787
 ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>
@@ -119,9 +121,10 @@ the VM per [Quick start](#quick-start) steps 2–5 / [docs/RUNBOOK.md](docs/RUNB
 §1.2–1.4. The portal path and the CLI path produce identical infrastructure;
 nothing else changes.
 
-> The button resolves the template from a **public** repository. While this
-> repo is private the portal fetch will fail; use the CLI Quick start above
-> until the repo is made public.
+> The button resolves the template from a **public** repository. If this repository is
+> ever private (or the release asset is missing), the portal fetch fails — use the CLI
+> Quick start above, or regenerate the asset with
+> `pwsh scripts/publish-template.ps1` (D-30).
 
 ## Security
 
@@ -146,7 +149,7 @@ accepted-risk register are in [docs/SECURITY.md](docs/SECURITY.md).
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-30) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-31) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 
