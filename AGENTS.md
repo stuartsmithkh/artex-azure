@@ -21,7 +21,7 @@ It is designed to be standalone — never commit through any parent workspace.)*
 ## Current state
 
 - **Design: complete and approved.** `README.md`, `LICENSE` (MIT), and
-  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-27), `docs/SECURITY.md`,
+  `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (D-01…D-28), `docs/SECURITY.md`,
   `docs/RUNBOOK.md`, plus `IMPLEMENTATION.md` (the build spec).
 - **Repo: initialised and pushed.** Own git repo, branch `main`, remote `origin` =
   `github.com/stuartsmithkh/artex-azure` (private). Commits are made under explicit owner
@@ -31,23 +31,27 @@ It is designed to be standalone — never commit through any parent workspace.)*
     WALA SSH, data disk), NSG (closed + fabric exception, D-21), VNet/subnet, Key Vault (RBAC,
     purge protection) with the six app secrets + per-secret *Key Vault Secrets User* assignments,
     Storage + `artex-backups` container + 14-day lifecycle, custom **Storage Backup Writer** role
-    (no delete, D-08/D-11), and the Azure AI Foundry account/project/deployment (D-20, D-27).
-    `az bicep build` is clean (0 errors, 0 warnings).
-  - `infra/main.bicepparam` — non-secret defaults only; `sshPublicKey` deliberately omitted (D-06).
-    Compiles against `main.bicep` once the key is supplied at deploy time.
+    (no delete, D-08/D-11), and the Azure AI Foundry account/project/deployment (D-20, D-27). The
+    three globally-scoped names (storage/Key Vault/Foundry) derive from `resourceSuffix`, not a
+    hash (D-28). `az bicep build` is clean (0 errors, 0 warnings).
+  - `infra/main.bicepparam` — non-secret defaults only (including `resourceSuffix = 'env'`, D-28);
+    `sshPublicKey` deliberately omitted (D-06). Compiles against `main.bicep` once the key is
+    supplied at deploy time.
   - `infra/cloud-init.yml` — VM first-boot hardening implementing every item in
     `docs/SECURITY.md` → "VM hardening" (IMDS/host-agent isolation as a script + the
     `artex-imds-isolation` systemd unit, ordered ufw allowances, SSH hardening, `daemon.json`,
     sysctl, data-disk format/mount by UUID). Valid YAML; embedded bash passes `bash -n`.
   - `scripts/deploy-azure.ps1` — operator-side infra wrapper (build-order step 2). `-Action
     what-if|apply` (default `what-if`), optional `-Subscription`/`-ResourceGroup`; reads the
-    non-secret defaults from `infra/main.bicepparam`; takes the SSH key from `$env:ARTEX_SSH_PUBKEY`
+    non-secret defaults from `infra/main.bicepparam` and validates `resourceSuffix`
+    case-sensitively (D-28); takes the SSH key from `$env:ARTEX_SSH_PUBKEY`
     or a prompt and folds it into a **temp** `.bicepparam` (deleted in a `finally` block, gitignored
     via `.deploy-*`) passed once via `--parameters` (the az restriction that forbids combining a
     bicepparam with extra `--parameters` args); creates the RG idempotently. AST-parses clean; the
     temp-file mechanism was proven offline with `az bicep build-params` (exit 0).
   - `scripts/setup-secrets.ps1` — one-time secret bootstrap (build-order step 3). Discovers the
-    KV + Foundry account by resource type in the RG (Bicep hashes their names; no `output`s), then
+    KV + Foundry account by resource type in the RG (no `output`s in `main.bicep`; listing by type
+    avoids depending on the D-28 `resourceSuffix`), then
     generates the three app secrets **only where absent** with `RandomNumberGenerator` (≥256-bit,
     base64url) — never `Get-Random`, never regenerated — and fetches the Foundry key/endpoint/model
     (D-20). Secret values go to a **0600 temp file** (icacls/chmod, deleted in `finally`) and are
@@ -73,7 +77,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-27** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-28** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -109,8 +113,8 @@ layer). Implement it in that order; do not reorder or re-derive it without flagg
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-27**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-28, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-28**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-29, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 

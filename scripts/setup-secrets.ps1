@@ -190,8 +190,9 @@ function New-RandomSecret {
 }
 
 # ---------------------------------------------------------------------------
-# Discover the Key Vault and Foundry account names (they carry a hash suffix
-# from Bicep, so we resolve them from the deployed resource group).
+# Discover the Key Vault and Foundry account names. They carry the
+# operator-chosen resourceSuffix (D-28); resolving them from the deployed
+# resource group avoids depending on the suffix or on Bicep outputs.
 # ---------------------------------------------------------------------------
 Write-Step 'Discovering deployed resources'
 $kvNames       = Get-RgResourceNames -ResourceGroup $ResourceGroup -Type 'Microsoft.KeyVault/vaults'

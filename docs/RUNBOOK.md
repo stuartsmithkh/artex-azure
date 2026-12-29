@@ -3,9 +3,9 @@
 All operating procedures for the ARTEX-on-Azure deployment. Assumes the repo is cloned
 locally and `az` (plus `gh`, only for the optional GitHub layer) are authenticated.
 
-Resource names assume prefix `artex` (adjust to your `main.bicepparam`): RG `artex-rg`,
-VM `artex-vm`, KV `artex-kv-*`, storage `artexst*`, NSG `artex-nsg`, Foundry account
-`artexai*`.
+Resource names assume prefix `artex` and the `resourceSuffix` from your `main.bicepparam`
+(D-28 — adjust both to match): RG `artex-rg`, VM `artex-vm`, KV `artex-kv-<suffix>`, storage
+`artexst<suffix>`, NSG `artex-nsg`, Foundry account `artexai<suffix>`.
 
 ## 1. One-time setup
 
@@ -19,6 +19,11 @@ az cognitiveservices model list --location swedencentral -o table
 
 # 0b. Check quota headroom for DataZoneStandard (capacity 50 = 50k TPM):
 az cognitiveservices usage list --location swedencentral -o table
+
+# 0c. Set a unique resource suffix (D-28) BEFORE reviewing/applying: the storage, Key
+#     Vault and Foundry names are globally unique in Azure, so the default 'env' may
+#     already be taken. Edit resourceSuffix in infra/main.bicepparam (1-15 lowercase
+#     letters/digits) and keep it stable — redeploys must reuse it (idempotency).
 
 # Review the plan first (no changes made):
 pwsh scripts/deploy-azure.ps1 -Action what-if
@@ -66,7 +71,7 @@ az vm list-ip-addresses -g artex-rg -n artex-vm -o tsv
 # Stream the whole scripts/ tree to the VM over SSH stdin (tarball — no /tmp copies,
 # D-19a), then run bootstrap from it. Bootstrap clones ARTEX, materialises .env from KV,
 # installs deploy.sh/backup.sh + the nightly cron, and brings the stack up:
-tar -C scripts -czf - . | ssh artex@<vm-ip> "sudo mkdir -p /srv/artex/src && sudo tar -xzf - -C /srv/artex/src && sudo bash /srv/artex/src/bootstrap.sh -Tag <tag>"
+tar -C scripts -czf - . | ssh artex@<vm-ip> "sudo mkdir -p /srv/artex/src && sudo tar -xzf - -C /srv/artex/src && sudo bash /srv/artex/src/bootstrap.sh -Suffix <suffix> -Tag <tag>"
 ```
 
 Streaming over stdin avoids world-writable `/tmp` copies of sudo-executed scripts entirely.
@@ -76,7 +81,9 @@ installed copies are what day-to-day updates and `az vm run-command` run (D-26c)
 repo copy is never the execution target.
 
 The default `-Tag` is the last verified ARTEX release (**`v0.7.2`** as of 2026-12-30, verified
-against upstream — note the leading `v`, D-22); override to pin a specific one. Bootstrap
+against upstream — note the leading `v`, D-22); override to pin a specific one. `-Suffix` must be
+the **same** `resourceSuffix` you set in `infra/main.bicepparam` (D-28) — bootstrap rebuilds the
+Key Vault name `artex-kv-<suffix>` from it on the VM (the VM identity cannot discover it). Bootstrap
 materialises `/srv/artex/.env` from KV including the four Azure AI Foundry / LLM vars (D-20).
 
 ### 1.4 Verify

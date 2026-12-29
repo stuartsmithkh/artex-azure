@@ -63,6 +63,10 @@ from Azure at any time. If it changes, re-run `allow-ip.ps1` and update the SSH 
 **Decision:** Region configurable in `infra/main.bicepparam`, default `swedencentral`.
 Name prefix configurable. All resources derive names from the prefix.
 
+**Superseded in part by D-28:** the three globally-scoped names (storage, Key Vault, Foundry)
+now also derive from a configurable `resourceSuffix`, not just the prefix. Region-local names
+(VNet, subnet, NSG) are unchanged.
+
 The SSH public key is **not** part of `main.bicepparam` or any committed file: it is a
 deploy-time Bicep parameter — `$env:ARTEX_SSH_PUBKEY` or an interactive prompt locally; a
 GitHub repo secret in CI, passed to Bicep as `sshPublicKey`.
@@ -473,3 +477,43 @@ model-independent; evaluating a custom filter policy is a compliance decision, n
 here. Pre-apply checks (RUNBOOK §1.1): `az cognitiveservices model list --location <region>`
 (model exists) **and** `az cognitiveservices usage list --location <region>` (quota
 headroom for the SKU).
+
+## D-28 — Operator-chosen resource suffix replaces the `uniqueString` hash
+
+**Decision:** The three **globally-scoped** resource names — storage `artexst<suffix>`, Key
+Vault `artex-kv-<suffix>`, and Foundry account `artexai<suffix>` — are built from a
+configurable `resourceSuffix` Bicep parameter (required, no default) instead of
+`uniqueString(resourceGroup().id)`. The suffix is set in the committed `infra/main.bicepparam`
+(default **`env`**, identifying the deployment as the ARTEX environment). It must be **1–15
+lowercase letters/digits, no hyphens**: the Key Vault name (≤24 chars total, so `artex-kv-` +
+suffix caps the suffix at 15) is the binding length constraint, and the storage account forbids
+hyphens outright. `scripts/deploy-azure.ps1` validates the character set **case-sensitively**
+before applying, so a bad value fails fast with a clear message instead of a cryptic Azure
+deploy-time name error. Region-local names (VNet `artex-vnet`, subnet, NSG `artex-nsg`) keep
+the `${prefix}-…` form and are unaffected — only the three globally-unique names carry the
+suffix.
+
+**Supersedes (in part):** D-06's "all resources derive names from the prefix" — the
+globally-scoped names now derive from `prefix` **and** `resourceSuffix`. The prefix still drives
+every name, including the storage/foundry/kv name fragments.
+
+**Why:** The VM-side scripts (`bootstrap.sh`, later `backup.sh`) must rebuild the Key Vault and
+storage names **on the VM** to fetch secrets and write backups. The VM's system-assigned
+identity holds only **per-secret** *Key Vault Secrets User* assignments (D-11/D-15), so it can
+neither `az keyvault list` to discover the vault name nor recompute `uniqueString` (a Bicep hash
+of the RG id — not derivable in bash). Handing the suffix to the script (`bootstrap.sh -Suffix`)
+rebuilds `artex-kv-<suffix>` with **no extra Azure permissions and no discovery call**, and
+makes the names human-readable and stable across redeploys.
+
+**Trade-off (accepted):** `uniqueString` gave per-RG uniqueness for free; a chosen suffix
+occupies the **global Azure namespace**, so the operator must pick one unique enough that
+`artexst<suffix>` / `artex-kv-<suffix>` / `artexai<suffix>` are not already taken — otherwise
+the deploy fails with a name-conflict error and the suffix changes. The default `env` is
+generic and may collide; a consumer hitting a conflict edits `resourceSuffix` (e.g. `env2`, or
+initials + project).
+
+**Rejected:** (a) keeping `uniqueString(resourceGroup().id)` — the VM cannot recompute it and
+the VM identity cannot discover the vault name (the core motivation); (b) prompting for the
+suffix at deploy time instead of committing it — idempotency requires the **same** suffix
+across redeploys, and a prompted value would rename the globally-scoped resources and orphan
+the first set.

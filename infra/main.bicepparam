@@ -12,6 +12,17 @@ using 'main.bicep'
 
 // ── Core deployment settings ────────────────────────────────────────────────
 param prefix = 'artex'
+
+// ── Resource-name suffix (D-28) ─────────────────────────────────────────────
+// Globally-scoped resource names are <prefix>…<suffix>: storage
+// 'artexst<suffix>', Key Vault 'artex-kv-<suffix>', Foundry 'artexai<suffix>'.
+// The default 'env' identifies this as the ARTEX environment. These Azure names
+// are GLOBAL, so if a deploy ever fails with a name conflict, change the suffix
+// to something unique (lowercase alphanumeric, 1-15 chars). Keep it stable
+// across redeploys (idempotency) and pass the SAME value to bootstrap.sh -Suffix
+// so it can rebuild the Key Vault name on the VM.
+param resourceSuffix = 'env'
+
 param location = 'swedencentral'
 
 // ── VM sizing (D-12; ARCHITECTURE data layout) ──────────────────────────────

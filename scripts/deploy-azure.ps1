@@ -113,17 +113,30 @@ function Get-BicepParamValue {
     return $raw
 }
 
-$prefix   = Get-BicepParamValue -Content $paramsContent -Name 'prefix'
-$location = Get-BicepParamValue -Content $paramsContent -Name 'location'
+$prefix         = Get-BicepParamValue -Content $paramsContent -Name 'prefix'
+$location       = Get-BicepParamValue -Content $paramsContent -Name 'location'
+$resourceSuffix = Get-BicepParamValue -Content $paramsContent -Name 'resourceSuffix'
 
-if ([string]::IsNullOrWhiteSpace($prefix))   { throw "Could not read 'prefix' from $paramsFile" }
-if ([string]::IsNullOrWhiteSpace($location)) { throw "Could not read 'location' from $paramsFile" }
+if ([string]::IsNullOrWhiteSpace($prefix))         { throw "Could not read 'prefix' from $paramsFile" }
+if ([string]::IsNullOrWhiteSpace($location))       { throw "Could not read 'location' from $paramsFile" }
+if ([string]::IsNullOrWhiteSpace($resourceSuffix)) { throw "Could not read 'resourceSuffix' from $paramsFile" }
+# D-28: the suffix is appended to globally-unique Azure resource names (storage,
+# Key Vault, Foundry). Bicep enforces only the length (no regex parameter
+# decorator exists), so validate the character set here — a bad value then fails
+# fast with a clear message instead of a cryptic Azure deploy-time name error.
+# -cnotmatch (case-SENSITIVE) is deliberate: PowerShell's -notmatch is
+# case-insensitive by default and would wrongly accept 'ARTX', which the
+# storage-account name (lowercase-only) would then reject at deploy time.
+if ($resourceSuffix -cnotmatch '^[a-z0-9]{1,15}$') {
+    throw "resourceSuffix '$resourceSuffix' is invalid: it must be 1-15 lowercase letters/digits (no hyphens, no uppercase), because it is appended to globally-unique Azure resource names (D-28). Fix it in $paramsFile."
+}
 
 if ([string]::IsNullOrWhiteSpace($ResourceGroup)) { $ResourceGroup = "$prefix-rg" }
 
 Write-Step 'Target'
 Write-Ok "Resource group : $ResourceGroup"
 Write-Ok "Location       : $location"
+Write-Ok "Resource suffix: $resourceSuffix"
 Write-Ok "Action         : $Action"
 if ($Subscription) { Write-Ok "Subscription   : $Subscription" }
 

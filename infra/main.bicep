@@ -12,6 +12,11 @@ targetScope = 'resourceGroup'
 @description('Name prefix all resources derive from (D-06).')
 param prefix string
 
+@description('Short suffix appended to the globally-scoped resource names (storage, Key Vault, Foundry) so they are operator-known and reproducible (D-28). Lowercase alphanumeric, 1-15 chars: the length is enforced here, and the character set is validated by scripts/deploy-azure.ps1 and by Azure at deploy time (Bicep has no regex parameter decorator). These Azure names are GLOBAL, so the suffix must be unique across Azure; the operator chooses it and keeps it stable across redeploys (idempotency). Not a secret — but never a fixed shared value: set your own in main.bicepparam.')
+@minLength(1)
+@maxLength(15)
+param resourceSuffix string
+
 @description('Azure region (D-06, default swedencentral).')
 param location string = 'swedencentral'
 
@@ -55,11 +60,15 @@ var tags = {
   project: 'artex'
   'managed-by': 'bicep'
 }
+// Globally-scoped resource names derive from prefix + the operator-chosen
+// resourceSuffix (D-28) — not uniqueString() — so the names are known and
+// reproducible by the operator and by the on-VM scripts (bootstrap.sh,
+// backup.sh), which can rebuild them from the same two values.
 // Storage account names: lowercase alphanumeric, 3-24 chars.
-var storageName = '${prefix}st${uniqueString(resourceGroup().id)}'
+var storageName = '${prefix}st${resourceSuffix}'
 // CognitiveServices account names: alphanumeric + hyphen, 2-24 chars.
-var foundryName = '${prefix}ai${uniqueString(resourceGroup().id)}'
-var kvName = '${prefix}-kv-${uniqueString(resourceGroup().id)}'
+var foundryName = '${prefix}ai${resourceSuffix}'
+var kvName = '${prefix}-kv-${resourceSuffix}'
 var vnetName = '${prefix}-vnet'
 var subnetName = '${prefix}-subnet'
 var nsgName = '${prefix}-nsg'
