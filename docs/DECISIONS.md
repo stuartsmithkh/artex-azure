@@ -1,0 +1,475 @@
+# Decision Log
+
+Decisions made 2026-12-30 during planning. Each entry: what was decided, why, and what was
+rejected. Supersede by adding a new entry — do not rewrite history.
+
+## D-01 — App from prebuilt GHCR images, tag pinned
+
+**Decision:** Deploy `ghcr.io/baarai/artex:<tag>` using ARTEX's official
+`docker-compose.ghcr.yml` overlay. The tag is pinned per deploy and bumped deliberately.
+
+**Why:** Fast and reproducible deploys; no toolchain build on the VM; the image is the same
+artifact ARTEX publishes and tests.
+
+**Rejected:** Building from source on the VM (slow, needs build tooling, non-reproducible).
+
+## D-02 — No inbound ARTEX port, ever; access via SSH tunnel
+
+**Decision:** The ARTEX console binds `127.0.0.1:8787` on the VM. There is no NSG rule for
+8787 or 8788, now or later. Access is
+`ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>` → browse `http://localhost:8787`.
+
+**Why:** ARTEX is a powerful, unauthenticated-at-the-edge control panel for autonomous
+attack tooling. The smallest attack surface is no attack surface. SSH transport provides
+encryption and authentication; a second web-facing listener would add certificate and proxy
+complexity for zero benefit.
+
+**Rejected:** (a) plain HTTP with a public IP + password; (b) Let's Encrypt + Caddy reverse
+proxy; (c) self-signed TLS. All add moving parts and exposure without meaningful gain for a
+single-operator tool.
+
+## D-03 — No HTTPS / reverse proxy / DNS
+
+Consequence of D-02: the SSH tunnel is the only transport. No certificates, no DNS record,
+no Caddy/Traefik.
+
+## D-04 — NSG ships closed; SSH opened on demand
+
+**Decision:** The NSG has **zero inbound rules** at provision time.
+`scripts/allow-ip.ps1` detects the operator's current public IP and creates a temporary rule
+allowing TCP 22 from it; `--remove` deletes it; stale temporary rules are swept on the next run.
+
+**Why:** The VM is unreachable from the internet by default. Access is granted per session to
+a known IP, and the only service reachable is SSH with key-only auth.
+
+**Rejected:** A permanently open SSH rule from anywhere (brute-force surface); Bastion
+(excluded by constraint — extra service, extra cost, extra identity path); a fixed allow-list
+(operator IPs change).
+
+**Known limitation:** Azure NSG rules do not expire natively. "Expiry" is lazy — rules are
+tagged with creation time and swept on the next `allow-ip.ps1` run. True auto-expiry would
+need Logic Apps/Automation, deliberately excluded for simplicity. Forgetting `--remove`
+leaves a rule; key-only auth + fail2ban contain it.
+
+## D-05 — Dynamic public IP
+
+**Decision:** No static public IP. The VM's IP may change on rebuild/stop-start.
+
+**Why:** Saves ~$3–5/month; the IP is only used as an SSH destination and is re-discoverable
+from Azure at any time. If it changes, re-run `allow-ip.ps1` and update the SSH target.
+
+## D-06 — Region and naming
+
+**Decision:** Region configurable in `infra/main.bicepparam`, default `swedencentral`.
+Name prefix configurable. All resources derive names from the prefix.
+
+The SSH public key is **not** part of `main.bicepparam` or any committed file: it is a
+deploy-time Bicep parameter — `$env:ARTEX_SSH_PUBKEY` or an interactive prompt locally; a
+GitHub repo secret in CI, passed to Bicep as `sshPublicKey`.
+
+## D-07 — Disk encryption: platform-managed only
+
+**Decision:** Azure platform-managed at-rest encryption (default, free). No customer-managed
+keys, no Key Vault keys for disks.
+
+**Why:** Meets at-rest encryption requirements without key-management ceremony on a
+single-tenant dev/test-adjacent workload.
+
+**Rejected:** CMK via Key Vault key (added complexity, key-availability coupling, no
+compliance requirement driving it).
+
+## D-08 — Nightly blob backups via managed identity
+
+**Decision:** `backup.sh` on the VM runs nightly: `pg_dump -Fc` + tar of `data/` and `keys/`,
+uploaded to the `artex-backups` blob container **using the VM's managed identity** (no SAS
+token anywhere), verified, then rotated after 14 days (script + container lifecycle policy).
+
+**Why:** ~$0.10–1/month. Simple, inspectable, restorable without Azure Backup machinery.
+Managed identity removes the long-lived-credential problem that SAS tokens create.
+
+**Rejected:** (a) Disk snapshots: ~$25–50/month at this size, and snapshot-restore couples
+backup to disk geometry; (b) Azure Backup vault: ~$19/month plus vault/Policy complexity;
+(c) SAS-based upload: long-lived credential, rotation burden, broader blast radius.
+
+**Conscious trade:** logical-only backup (no full-disk disaster snapshot), 14-day window,
+LRS single-region blob. Accepted in SECURITY.md.
+
+## D-09 — Data disk: 256 GB Premium SSD, growable
+
+**Decision:** 256 GB `Premium_LRS` data disk mounted at `/srv/artex`. Growable online with
+`az disk update --size-gb` + `growpart` + `resize2fs` (procedure in RUNBOOK.md).
+
+## D-10 — GitHub Actions optional, manual dispatch only
+
+**Decision:** Workflows exist only if the owner wants them; `workflow_dispatch` only (no
+push-triggered deploys). Every workflow action has a local `az` CLI equivalent
+(`deploy-azure.ps1`, `az vm run-command`).
+
+**Why:** The local path must be proven and complete first; CI is a convenience, not a
+dependency. Manual dispatch prevents accidental deploys. CI inputs are GitHub repo
+**secrets** (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`ARTEX_SSH_PUBKEY`), never committed; OIDC means no client secret exists.
+
+## D-11 — VM system-assigned managed identity
+
+**Decision:** The VM gets a system-assigned managed identity. It is granted *Key Vault
+Secrets User* (read app secrets at bootstrap) and *Storage Blob Data Contributor* (upload
+backups). No SAS tokens, no stored credentials, no client secrets in CI.
+
+**Why:** Removes every long-lived secret from the system except the Key Vault values
+themselves. Container isolation rules (SECURITY.md) guarantee containers can never obtain the
+MI token — only host processes can.
+
+## D-12 — VM size and image
+
+**Decision:** `Standard_D4s_v5` (4 vCPU / 16 GB), Ubuntu 24.04 LTS gen2, publisher version
+pinned as a Bicep parameter.
+
+## D-13 — Operator scripts PowerShell; VM scripts bash
+
+**Decision:** All operator-side scripts (`deploy-azure.ps1`, `setup-secrets.ps1`,
+`allow-ip.ps1`, `setup-github.ps1`) are PowerShell — pwsh runs on Windows, Linux and macOS.
+On-VM scripts (`bootstrap.sh`, `deploy.sh`, `backup.sh`) are bash, uploaded over SSH (scp)
+from the operator's PowerShell; bootstrap installs `deploy.sh`/`backup.sh` into
+`/srv/artex/` and sets up the nightly cron.
+
+**Superseded in part by D-19a and D-26c:** scripts are now streamed over SSH stdin — never
+scp'd — and the whole `scripts/` tree is streamed as a tarball; bootstrap installs from it.
+
+**Why:** The operator works cross-platform in PowerShell; the VM is Linux-only by design, so
+its scripts need no cross-platform layer.
+
+## D-14 — Standalone repo; ARTEX fetched from upstream at deploy time
+
+**Decision:** This repo contains deployment artefacts only. ARTEX code is cloned onto the VM
+from `https://github.com/BaaRai/ARTEX` at the pinned tag during bootstrap; nothing is
+vendored, and no dependency exists on any other folder, checkout, or parent repository.
+
+**Why:** The repo can be cloned anywhere and works with zero external context. Upstream
+remains the single source of ARTEX code and compose files.
+
+## D-15 — Key Vault as source of truth for ARTEX secrets
+
+**Decision:** A Key Vault (Standard, RBAC authorization, purge protection, 90-day soft
+delete) holds `artex-pg-password`, `artex-runner-token`, `artex-secret-key`.
+`scripts/setup-secrets.ps1` generates them once (never regenerates) and prints them once for
+the operator's password manager. The VM materialises `/srv/artex/.env` from KV at bootstrap.
+
+ARTEX's own `keys/jwt.key` and `keys/secret.key` remain files on the data disk (ARTEX expects
+them there); they are covered by the nightly backup tar.
+
+**Why:** Secrets outlive the VM, are auditable, and never touch the repo, GitHub, CI logs, or
+backup blobs. The `.env` on disk is a derived, re-derivable artefact.
+
+**Conscious trade:** KV loss = secret loss. Mitigations: purge protection + soft delete, and
+the mandatory password-manager copy at setup time. Accepted in SECURITY.md.
+
+## D-16 — Storage hardening and a no-delete backup role (supersedes parts of D-08/D-11)
+
+**Decision:** The storage account is created with `allowBlobPublicAccess: false`,
+`minimumTlsVersion: TLS1_2`, and `allowSharedKeyAccess: false` (managed identity only). The VM
+MI is granted a **custom "Storage Backup Writer" role** — upload/read/list on the backup
+container, **no delete** — instead of *Storage Blob Data Contributor*. Backup expiry is
+therefore exclusively the container lifecycle policy's job (14 days); `backup.sh` no longer
+deletes blobs and no longer needs a "rotation suspends on failure" mechanism.
+
+**Why:** Defense against a compromised VM: with Blob Data Contributor, an attacker holding
+the MI could delete the backups — including the only copy of `keys/`. A no-delete role makes
+backup destruction impossible without operator action. Shared-key access off removes an
+entire credential class. The lifecycle policy already existed as a backstop; it becomes the
+primary mechanism.
+
+**Rejected:** Keeping Blob Data Contributor for script-side rotation (rotation complexity
+and a delete permission that buys nothing the lifecycle policy doesn't provide).
+
+## D-17 — IMDS isolation must survive reboot; Docker IPv6 disabled
+
+**Decision:** The iptables drops for `169.254.169.254` / `168.63.129.16` are installed by
+cloud-init **and** by a `systemd` oneshot unit (`artex-imds-isolation`) that re-asserts them
+on every boot. `deploy.sh` verifies the drops on every run and fails loudly if missing.
+Docker is configured `ipv6: false` + `ip6tables: true` in `daemon.json`, so the IPv4-only
+drops have no IPv6 path around them. A daemon-wide `json-file` log cap (10m × 3, matching
+ARTEX's compose anchor — verified against upstream 0.7.2) is installed as a backstop.
+
+**Why:** Cloud-init runs once at first boot; Bicep re-apply does not re-run it; Docker
+rewrites its own chains on restart. Without the boot unit, a reboot could silently remove the
+last line of defence against MI theft. IPv6 would be a second, unfiltered path to the same
+endpoints.
+
+## D-18 — Trust boundary documented: runner/panel are trusted; panel auth verified
+
+**Decision:** SECURITY.md states plainly that the isolation guarantees cover **bridge-attached
+containers only**. The ARTEX runner holds `docker.sock` by design (upstream: `cap_drop: ALL` +
+`CHOWN`), and anything with that socket can start a host-network container that reaches IMDS
+regardless of the firewall — so a compromised panel or runner is host root + MI theft. That
+path is managed operationally (loopback bind, SSH-key-only, closed NSG, app-level auth,
+pinned verified tags), not by firewall rules. The post-boot IMDS test is documented as
+covering worker-escape only. Separately, verified against upstream: the panel **is**
+authenticated at the application level (one-time `/setup` token, then login) — D-02's "un
+authenticated at the edge" refers to the network edge only.
+
+**Why:** The previous docs implied containers "can never" obtain the MI token. That is false
+for the socket-holder path, and an overstated guarantee is worse than an accurate one: the
+operator would trust a test (the bridge curl check) that cannot see the real risk.
+
+## D-19 — Operator and CI hygiene hardening
+
+**Decision:** (a) VM scripts are streamed to the VM over SSH stdin (`ssh … "sudo bash -s" <
+script`), never scp'd to world-writable `/tmp`. (b) `setup-secrets.ps1` generates values with
+`RandomNumberGenerator` (≥ 256 bits) and never passes secret values as CLI arguments — they
+go through a 0600 temp file or stdin, deleted immediately. (c) CI least privilege: the OIDC
+identity's role is scoped to the resource group by default; federated credential is
+repo+environment-scoped; all workflow actions pinned to commit SHAs; minimal `permissions:`
+blocks. (d) `allow-ip.ps1` writes `/32` sources and prints the full list of open `tmp-ssh-*`
+rules at the end of every run. (e) SSH hardening adds `AllowUsers artex`, `MaxAuthTries 3`,
+agent/X11 forwarding off. (f) The RUNBOOK's IMDS test image is pinned by digest.
+
+**Why:** Each item closes a small but real exposure (script swap in `/tmp`, secrets in
+process lists/history, over-broad CI role, invisible leftover NSG rules, brute-force surface,
+floating test image) at near-zero cost.
+
+**Superseded in part by D-26c:** the stream form is now a **tarball of the whole `scripts/`
+tree** over SSH stdin (the `sudo bash -s < script` example above is historical); bootstrap
+runs from the extracted tree at `/srv/artex/src/`.
+
+## D-20 — Azure AI Foundry as the LLM provider
+
+**Decision:** The deployment provisions an **Azure AI Foundry** hub
+(`Microsoft.CognitiveServices/accounts`, kind `AIServices`), a project, and a named model
+deployment — all declaratively in Bicep, tagged like every other resource. ARTEX has **no
+native Azure provider** (verified against upstream 0.7.2 `agent/provider.go`: providers are
+`anthropic | openai | openai-responses | ollama | bedrock-gateway`), so it consumes Foundry's
+**OpenAI-compatible endpoint** (`https://<account>.services.ai.azure.com/openai/v1`, Bearer
+key, no `api-version` param) through four env vars materialised into `/srv/artex/.env` from
+Key Vault at bootstrap:
+
+| Env var | Value | Source |
+|---|---|---|
+| `ARTEX_LLM_PROVIDER` | `openai` | fixed |
+| `OPENAI_API_KEY` | Foundry account key | KV `artex-foundry-key` |
+| `ARTEX_LLM_BASE_URL` | `https://<account>.services.ai.azure.com/openai/v1` | KV `artex-foundry-endpoint` |
+| `ARTEX_LLM_MODEL` | the deployment name | KV `artex-foundry-model` |
+
+The account key is fetched **once** by `setup-secrets.ps1` via `az cognitiveservices account
+keys list` and stored in KV; endpoint and model name are also stored in KV so `bootstrap.sh`
+needs no extra arguments. No secret value lives in Bicep, `main.bicepparam`, or CI.
+
+The Bicep-declared **project** (`artex`) is a Foundry UI workspace only: the model deployment
+is **account-level**, and ARTEX consumes the **account** endpoint (`/openai/v1`). No
+project-scoped endpoint is used anywhere.
+
+**Defaults:** model `gpt-4.1` @ version `2025-04-14`, SKU `GlobalStandard`, capacity `1`
+(raise for higher throughput). Model availability is **region-dependent** — the operator
+verifies the model exists in the target region before apply
+(`az cognitiveservices model list --location <region> -o table`).
+
+**Superseded by D-27:** model `gpt-6-luna` @ `2026-09-22` (format `OpenAI`), SKU
+`DataZoneStandard`, capacity `50` = 50k TPM. D-20's mechanism (endpoint, env vars, KV wiring)
+is unchanged.
+
+**Why:** Foundry is Azure-managed and (for Azure OpenAI/Foundry) does not train on customer
+data. Its OpenAI-compatible surface lets ARTEX run **unmodified** — no fork, no proxy shim.
+Keeping the key in KV preserves the "no secrets in repo/CI/Bicep" invariant (D-15).
+
+**Rejected:** (a) a translation proxy to another provider — unnecessary, the compatible
+endpoint works directly; (b) Entra ID / managed-identity auth for the LLM call — ARTEX sends a
+static Bearer token and cannot refresh, so key auth is required; (c) configuring the LLM only
+in the ARTEX UI (encrypted in Postgres) — more secure at rest but manual per environment; kept
+as a documented later hardening option, not the first-run path.
+
+**Conscious trade:** the CognitiveServices account key is an **admin** key (control plane +
+data plane). A compromised VM — the documented `docker.sock` trust boundary — could renew keys,
+create deployments (cost), and read project data. Accepted for now; the documented upgrade path
+is a Foundry **scoped key** (expiry + model restriction) created manually and stored by
+`setup-secrets.ps1`. Token cost is bounded by the deployment's capacity (TPM — a *rate*
+bound, not a spend ceiling; corrected by D-27(d)) and ARTEX's own task budgets.
+
+## D-21 — NSG "ship closed" exception: Azure fabric + VNet
+
+**Decision:** D-04's "zero inbound rules" is amended to "closed except one exception." The NSG
+carries a single inbound allow rule for the **Azure platform fabric** `168.63.129.0/24` (wire
+server `168.63.129.16`, VM agent, extensions, `az vm run-command`). The VM is placed in a
+dedicated VNet (`10.0.0.0/16`) / subnet (`10.0.0.0/24`) with this NSG attached. The IMDS /
+host-agent iptables drops are scoped to **Docker bridge sources in the `DOCKER-USER` chain** so
+they block container traffic without killing the host's own agent connection.
+
+**Why:** Without the fabric exception the VM agent breaks and `az vm run-command` — the
+inbound-free deploy path the whole model depends on — fails. The range is Azure-owned and not
+internet-reachable, so the exception adds no user-facing attack surface. Scoping the IMDS drops
+to bridge sources (rather than all traffic) keeps host MI access working.
+
+**Supersedes:** the "zero inbound rules" wording of D-04. The on-demand SSH rule mechanism
+(`allow-ip.ps1`) is unchanged.
+
+## D-22 — Supply-chain pinning and tag naming
+
+**Decision:** (a) `deploy.sh` / `deploy.yml` pin the ARTEX checkout to a **commit SHA** and the
+GHCR images to **digests**, not mutable tags. (b) Upstream git tags carry a leading `v`
+(verified: latest tag `v0.7.2`, commit `1418228`), so the `-Tag` default is **`v0.7.2`**, not
+`0.7.2`. (c) The RUNBOOK IMDS test image stays pinned by digest (extends D-19f).
+
+**Why:** Mutable tags are a supply-chain risk — a tag can be silently moved. SHAs and digests
+are immutable. The `v` prefix is a factual correction verified against upstream; deploying with
+`-Tag 0.7.2` would fail to resolve.
+
+**Mechanism (D-26a):** `scripts/pins.txt` maps each deployed GHCR image+tag to its digest;
+`deploy.sh` pulls **by digest** and refuses to deploy an unpinned tag.
+
+## D-23 — CI `production` environment with required reviewers
+
+**Decision:** The optional GitHub workflows run in a **`production` GitHub environment
+configured with required reviewers**. A `workflow_dispatch` alone is not enough to run a deploy:
+a human must approve. This gates the `az vm run-command` path, which can reach root on the VM
+and read the three KV secrets via the VM's managed identity.
+
+**Why:** Without an approval gate, a compromised `workflow_dispatch` (or anyone with repo write)
+could invoke run-command → root → exfiltrate the KV secrets. Required reviewers make CI a
+human-approved path, consistent with the "manual-only, local-first" intent (D-10).
+
+## D-24 — Accepted-risk register expansion
+
+**Decision:** SECURITY.md's accepted-risks table is expanded to record four previously-implied
+gaps honestly: (a) **backup blobs contain `keys/` (`jwt.key`, `secret.key`) and the `pg_dump`** —
+the earlier "secrets never in backups" claim is corrected to "the app keys are in backups by
+necessity (the dump is unrecoverable without them); `.env` is not"; (b) **Key Vault and the
+Foundry account are internet-reachable** (no private endpoint / VNet service endpoint in scope) —
+guarded by RBAC + purge protection + network ACLs, not network isolation; (c) **backups are
+logical and not crash-consistent** — `pg_dump` is online but the `data/` tar is not
+point-in-time-aligned with it; (d) the **Foundry account-key blast radius** (see D-20).
+
+**Why:** An overstated or incomplete risk posture is worse than an accurate one. Recording these
+gives the operator a real checklist and sets correct expectations for restore and compromise.
+
+## D-25 — Runbook and hardening corrections
+
+**Decision:** Fold these correctness fixes into the docs: (a) **RUNBOOK §2.4 restore:**
+`pg_restore` must read the dump from **stdin** (`docker compose exec -T postgres pg_restore … <
+/path`), not a container-resident path (the container cannot see host `/tmp`); stage the dump at
+`/srv/artex/backups/restore/` with `0600`, not world-readable `/tmp`. (b) **RUNBOOK §2.6
+rotation:** set secret values via `az keyvault secret set --file` (0600 temp) or stdin — never
+`--value` (leaks into shell history and the process list). (c) **ufw must explicitly `allow
+22/tcp`** before enabling default-deny inbound, or first-boot SSH is cut. (d) The VM image
+reference is publisher `Canonical` / offer `0001-com-ubuntu-server-noble` / sku `24_04-lts-gen2`;
+`allowExtensionOperations` is an **image feature, not a VM property**, so it is removed from the
+VM spec. (e) The IMPLEMENTATION.md grep audit **whitelists `DECISIONS.md`** so the legitimate
+historical "Blob Data Contributor" references in D-08/D-11 are not false-flagged (D-16 supersedes
+them).
+
+**Why:** These are correctness bugs that would bite during a real restore, secret rotation, or
+first boot. Fixing them in the docs before implementation keeps the docs as a true contract.
+
+## D-26 — Review round 2: pinning mechanism, firewall consistency, script provenance, restore completeness
+
+**Decision:** Fold these fixes into the docs (second review pass, 2026-12-30):
+
+(a) **Digest-pinning mechanism specified (completes D-22a).** `scripts/pins.txt` lists every
+GHCR image ARTEX deploys as `image@tag sha256:<digest>`, resolved with
+`docker buildx imagetools inspect <image>:<tag>` and **reviewed/committed when the pin is set**.
+`deploy.sh` pulls **by digest** (immutable), re-tags locally to the requested tag so the
+compose files resolve, and **refuses to deploy a tag with no pin entry** (fail loudly).
+Images upstream already digest-pins (e.g. `postgres:16-alpine@sha256:…` in
+`docker-compose.yml`) need no entry. Bumping ARTEX = resolve the new digest → update
+`pins.txt` + the `-Tag` defaults → commit → deploy.
+
+(b) **ufw mirrors the NSG fabric exception.** cloud-init adds `ufw allow from
+168.63.129.0/24 to any` alongside `ufw allow 22/tcp`: the host firewall must not contradict
+the D-21 NSG exception (otherwise ufw can block the very VM-agent/run-command channel the
+NSG admits). The range is Azure-owned platform space, not internet-reachable, so the rule
+adds no user-facing surface. RUNBOOK §1.4 verifies the run-command channel end-to-end at
+first boot; if fabric traffic proves outbound-only, the rule is harmless and stays.
+
+(c) **`deploy.sh` has one source of truth.** The repo's `scripts/` tree is streamed to the VM
+as a **tarball over SSH stdin** (never scp'd — D-19a); `bootstrap.sh` installs
+`deploy.sh`/`backup.sh` from the streamed tree (`/srv/artex/src/`) into `/srv/artex/`,
+**refreshing the installed copies on every run**. Day-to-day updates and `az vm run-command`
+invoke the **installed** `/srv/artex/deploy.sh` — never a streamed repo copy. The streamed
+tree lands in `/srv/artex/src/` (repo scripts only, no secrets).
+
+(d) **Restore is complete.** RUNBOOK §2.4 now: (i) states the canonical path is a **fresh
+VM** — the backup is self-sufficient, so do not reattach the original data disk; (ii) names
+the three backup blobs explicitly — `<prefix>/artex.dump`, `<prefix>/artex.keys.tar`,
+`<prefix>/artex.data.tar` (prefix = run timestamp); (iii) adds the previously-missing step
+restoring the `data/` tar (traffic index, transcripts, task records — everything under
+`/srv/artex/data` except `pgdata`).
+
+(e) **Foundry key rotation covered.** RUNBOOK §2.6 gains a Foundry-key step: renew with
+`az cognitiveservices account keys regenerate --key-name Key1`, update KV
+`artex-foundry-key` (via `--file`/stdin — D-25b), re-materialise `.env`, restart. Because
+`setup-secrets.ps1` skips existing secrets by design, it will **not** self-heal a stale key.
+
+(f) **ufw/Docker FORWARD interaction handled explicitly.** ufw ships
+`DEFAULT_FORWARD_POLICY=DROP`, which can break Docker bridge egress (rule ordering varies
+with the nft backend). cloud-init sets `DEFAULT_FORWARD_POLICY=ACCEPT` in
+`/etc/default/ufw`: on a single-NIC host, FORWARD only carries bridge↔eth0 traffic that
+Docker requires, and IMDS isolation is enforced by the explicit `DOCKER-USER` drops — not by
+the FORWARD policy. §1.4's scan-egress test is the gate.
+
+(g) **Wording hygiene (no behaviour change):** ARCHITECTURE's "version pin lives in exactly
+two places" corrected (the pin now also lives in `pins.txt`); the IMPLEMENTATION grep audit
+scope clarified to *pinning usage* (`:0.7.2` image refs, `-Tag 0.7.2`) rather than historical
+prose ("verified against upstream 0.7.2" stays legitimate); D-13's "scp" wording marked
+superseded (above); D-20 notes the Foundry project is UI-only (above); `setup-secrets.ps1`
+filters `account deployment list` to the `foundryModelName` deployment; RUNBOOK §3 notes the
+custom role definition (subscription-scoped) and the CI Entra app (if created) survive
+`az group delete`.
+
+**Why:** Each gap would bite in production: an unspecified digest mechanism makes D-22
+unimplementable as written; a ufw/NSG contradiction can silently break the agent the whole
+run-command deploy model depends on; two `deploy.sh` sources drift; an incomplete restore
+procedure loses `data/` contents or fails at an unspecified blob name; a rotated Foundry key
+fails LLM calls with no documented fix.
+
+**Rejected:** embedding `deploy.sh`/`backup.sh` as heredocs inside `bootstrap.sh` (single
+file, but unlintable and hard to review); resolving digests at deploy time without a
+committed pin file (nothing in the repo records what is running — unauditable).
+
+## D-27 — Foundry model: GPT-6 Luna, Data Zone Standard, 50k TPM starting quota
+
+**Decision:** (a) **Model** — the Foundry deployment is **`gpt-6-luna`** (GPT-6 Luna, Direct
+from Azure) @ version **`2026-09-22`**, with ARM model format **`OpenAI`** (new bicepparam
+`foundryModelFormat` — the deployments API requires `properties.model.format`). GPT-6 Luna is
+OpenAI's efficient GPT-6 reasoning model: 1,050,000-token context, 128k output cap,
+text+image input, Chat Completions + Responses APIs, GA, retires **2028-03-11**. (b)
+**Deployment type** — SKU **`DataZoneStandard`**: serverless pay-per-token with inference
+confined to the **EU data zone** (Azure EU Data Boundary). Chosen over `GlobalStandard`
+(processing in *any* Azure region) because ARTEX prompts carry the most sensitive data in the
+system — discovered credentials, target topology, exploit output — and the platform's premise
+is sovereignty (D-01…D-25). Sweden Central supports `gpt-6-luna` Data Zone Standard (verify
+at apply time). (c) **Capacity** — `foundryCapacity` default **`50`** = **50,000 TPM**. Under
+Foundry's quota model (RM API ≥ `2023-05-01`) the deployment's `capacity` field *is* the rate
+limit: `1` = 1,000 TPM, `50` = 50,000 TPM. Deliberately conservative — the owner will read
+the real limits off the live deployment (`az cognitiveservices account list-models`,
+`az cognitiveservices usage list --location <region>`) and tune. (d) **Cost wording
+corrected** — D-20's "bounded by the deployment's capacity" overstates: the TPM cap bounds
+the *rate*, not total spend; a sustained runaway agent bills at (TPM cap × duration). Hard
+ceilings would need Azure Cost Management budgets (out of scope); the real bounds are the TPM
+rate limit + ARTEX task budgets. Long-context usage bills at a separate, higher rate tier
+(verify exact figures on the pricing page before first apply).
+
+**Supersedes (in part):** D-20's defaults (model `gpt-4.1` @ `2025-04-14`, SKU
+`GlobalStandard`, capacity `1`). D-20's *mechanism* is unchanged: account + project +
+deployment in Bicep, ARTEX via the account's OpenAI-compatible endpoint, four env vars from
+KV, `disableLocalAuth: false`, account-key blast radius accepted (D-24). The model stays a
+bicepparam parameter — swapping at the 2028-03-11 retirement is a params edit, not code.
+
+**Why:** Luna is the cost-efficient GPT-6 tier built for high-volume agent workloads; the
+1.05M context suits pentest-report and codebase analysis. Data Zone keeps inference inside
+the EU data boundary, matching the sovereignty posture. 50k TPM is a floor to be validated
+against the live deployment, not a committed ceiling.
+
+**Rejected:** (a) `GlobalStandard` — better quota and first-launch access, but prompts
+processed in any Azure region; rejected on data-residency grounds for this workload;
+(b) `DataZoneProvisionedManaged` (PTU) — reserved hourly capacity is wrong for a bursty
+single-tenant platform; (c) DeepSeek-V4.1-Flash-1017 — evaluated, then dropped by the owner
+in favour of GPT-6 Luna; (d) a separate "long-context" deployment — none exists; the 1.05M
+window is one model with context-tier pricing.
+
+**Operational notes:** shared serverless capacity → expect occasional 429s under load;
+ARTEX's `ARTEX_LLM_REQUEST_TIMEOUT` / stream-idle env vars are the mitigation. The endpoint
+host is fetched from `account show` into KV, so either the `.services.ai.azure.com` or the
+`.openai.azure.com` host works. Deployments carry a content-filter policy (`raiPolicyName`,
+default `Microsoft.DefaultV2`) that can reject exploit-generation prompts with 400s —
+model-independent; evaluating a custom filter policy is a compliance decision, not made
+here. Pre-apply checks (RUNBOOK §1.1): `az cognitiveservices model list --location <region>`
+(model exists) **and** `az cognitiveservices usage list --location <region>` (quota
+headroom for the SKU).

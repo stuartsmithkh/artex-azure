@@ -1,0 +1,21 @@
+# ── Secret material — never commit ─────────────────────────────────────────
+.env
+*.env
+!*.env.example
+
+# ── Temporary deploy artefacts ─────────────────────────────────────────────
+# deploy-azure.ps1 / CI may materialise Bicep parameter files (e.g. to pass
+# sshPublicKey without it landing in shell history). They are deleted
+# immediately after use but must never be staged.
+*.params.json
+*.params.tmp.json
+*.bicepparam.local
+secrets.json
+
+# ── Local tooling / OS noise ───────────────────────────────────────────────
+*.log
+.log/
+.DS_Store
+Thumbs.db
+*.swp
+*~
