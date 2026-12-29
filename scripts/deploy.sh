@@ -106,8 +106,16 @@ log "Syncing ARTEX source in ${BASE}/app."
 git -C "$BASE/app" remote set-url origin "$REPO_URL"
 if ! git -C "$BASE/app" fetch --tags origin 2>/dev/null; then
   # Shallow clones cannot always fetch arbitrary refs; fetch the exact ref.
-  git -C "$BASE/app" fetch --depth 1 origin "$COMMIT_REF" \
-    || die "git fetch of '${COMMIT_REF}' failed."
+  # Tags need the explicit refs/tags refspec (a bare tag name is not a valid
+  # refspec); a commit SHA can be fetched directly.
+  if [[ "$COMMIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    git -C "$BASE/app" fetch --depth 1 origin \
+      "refs/tags/${COMMIT_REF}:refs/tags/${COMMIT_REF}" \
+      || die "git fetch of tag '${COMMIT_REF}' failed."
+  else
+    git -C "$BASE/app" fetch --depth 1 origin "$COMMIT_REF" \
+      || die "git fetch of '${COMMIT_REF}' failed."
+  fi
 fi
 git -C "$BASE/app" checkout --force "$COMMIT_REF" \
   || die "git checkout of '${COMMIT_REF}' failed."

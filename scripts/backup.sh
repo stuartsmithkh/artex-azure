@@ -74,7 +74,7 @@ chmod 600 "$STAGING/artex.dump"
 # --------------------------------------------------------------------- tars
 # data/ excluding the live pgdata (the dump is the database backup).
 log "Archiving ${BASE}/data (excluding live pgdata) and ${BASE}/keys."
-$SUDO tar -C "$BASE" --exclude='./data/pgdata' -cf "$STAGING/artex.data.tar" data \
+$SUDO tar -C "$BASE" --exclude='data/pgdata' -cf "$STAGING/artex.data.tar" data \
   || fail "tar of data/ failed."
 $SUDO tar -C "$BASE/keys" -cf "$STAGING/artex.keys.tar" . \
   || fail "tar of keys/ failed (is keys/ populated? has the panel run yet?)."
