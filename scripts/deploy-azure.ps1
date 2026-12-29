@@ -6,10 +6,9 @@
 
 .DESCRIPTION
     Thin operator-side wrapper around the Azure CLI for the single infra
-    template (infra/main.bicep). The CI workflow .github/workflows/infra.yml
-    runs the same `az deployment` commands with the same parameters (see
-    docs/ARCHITECTURE.md -> "Deployment matrix"); this script is the local
-    equivalent and the reference for what CI does.
+    template (infra/main.bicep). This is the primary deployment path; the
+    README "Deploy to Azure" portal button runs the same template (D-30).
+    There is no CI deployment path - see D-33 and docs/RUNBOOK.md section 1.5.
 
     What it does, in order:
       1. Verifies the Azure CLI is present and you are logged in.

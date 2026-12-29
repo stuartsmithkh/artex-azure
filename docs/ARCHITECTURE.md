@@ -96,10 +96,6 @@ artex-azure/
 │   ├── setup-secrets.ps1        # LOCAL, ONE-TIME: generate + store the three ARTEX secrets
 │   │                            #   + fetch the Foundry key/endpoint/model into Key Vault
 │   │                            #   (idempotent; never regenerates)
-│   ├── setup-github.ps1         # NOT YET IMPLEMENTED — optional GitHub layer (D-10): Entra
-│   │                            #   app + OIDC federated credential + repo secrets. Referenced
-│   │                            #   by RUNBOOK §1.5 as the intended design; the script does not
-│   │                            #   exist yet, so that section cannot be run as written.
 │   ├── allow-ip.ps1             # LOCAL: add/remove temporary SSH NSG rule for the
 │   │                            #   caller's current public IP
 │   ├── publish-template.ps1     # LOCAL (D-30, optional): compile main.bicep -> rolling
@@ -117,11 +113,12 @@ artex-azure/
 │   └── pins.txt                 # image@tag -> sha256 digest pins (D-26a); deploy.sh pulls by
 │                                #   digest and refuses unpinned tags
 ├── .github/workflows/
-│   ├── publish-template.yml     # D-30: push to main touching main.bicep -> az bicep build ->
-│   │                            #   rolling GitHub release 'template' asset main.json (the
-│   │                            #   README "Deploy to Azure" button source). No Azure access.
-│   ├── infra.yml                # NOT IMPLEMENTED (D-10): dispatch what-if | apply (OIDC)
-│   └── deploy.yml               # NOT IMPLEMENTED (D-10): dispatch tag -> run-command -> deploy.sh
+│   └── publish-template.yml     # THE ONLY WORKFLOW (D-30, D-33): push to main touching
+│                                #   main.bicep or cloud-init.yml -> az bicep build -> rolling
+│                                #   GitHub release 'template' asset main.json (the README
+│                                #   "Deploy to Azure" button source). No Azure access, no
+│                                #   OIDC, no repo secrets — contents: write only. There is
+│                                #   deliberately no deployment workflow.
 └── docs/
     ├── ARCHITECTURE.md          # this document
     ├── DECISIONS.md             # decision log
@@ -149,28 +146,30 @@ artex-azure/
   Nothing from ARTEX is copied into this repo.
 - Network prerequisites (covered by the NSG's outbound allow-all): the VM must reach
   `github.com`, `ghcr.io`, LLM API endpoints, and the Key Vault / storage endpoints.
-- **Version pin lives in three places:** `deploy.yml`'s default input (only if the optional
-  GitHub layer exists — step 9), `bootstrap.sh`/`deploy.sh`'s default `-Tag`, and
-  `scripts/pins.txt` (tag → digest, D-26a).
-  Bumping ARTEX = resolve the new digest → update all applicable places → deploy with the new tag.
+- **Version pin lives in two places:** the `-Tag` default in `bootstrap.sh`/`deploy.sh`, and
+  `scripts/pins.txt` (tag → digest, D-26a). There is no CI workflow to keep in step (D-33).
+  Bumping ARTEX = resolve the new digest → update both places → deploy with the new tag.
 - **Portable by construction:** this folder can be cloned, copied, or moved anywhere.
   Nothing references a parent folder, sibling checkout, or any absolute local path
   (the only absolute paths in the system are VM-side, under `/srv/artex`). External
-  requirements are CLI tools only: `pwsh`, `az`, `ssh`, and `gh` for the optional GitHub
-  layer. `setup-github.ps1` derives the repository slug from the git remote / `gh` context
-  (or `-Repo owner/name`) so the OIDC federated credential matches wherever the repo lives.
+  requirements are CLI tools only: `pwsh`, `az`, `ssh`, and `bash`/`tar` for bootstrap.
+  (`gh` is needed only to publish the portal template by hand via
+  `scripts/publish-template.ps1`; CI does that automatically.)
 
 ## Deployment model
 
-Local CLI first; GitHub Actions optional and manual (`workflow_dispatch`) only.
+**Two paths, both operator-initiated, and no CI deployment (D-33):** the local CLI, or the
+"Deploy to Azure" portal button — which runs this same template, then hands back to the CLI
+for secrets and bootstrap.
 
-| Action | Local (requires `az` CLI) | GitHub Actions (optional) |
-|---|---|---|
-| Provision / update infra | `scripts/deploy-azure.ps1 [-Action what-if\|apply]` | `infra.yml` — same, via OIDC |
-| App update | `az vm run-command invoke … "sudo /srv/artex/deploy.sh <tag>"` (installed copy — D-26c) or SSH + the same | `deploy.yml` — same run-command, via OIDC |
-| SSH access | `scripts/allow-ip.ps1` | — (never in CI) |
-| Secrets | `scripts/setup-secrets.ps1` | — (never in CI) |
-| Backups | VM cron (`backup.sh`, MI auth) | — (never in CI) |
+| Action | Command |
+|---|---|
+| Provision / update infra | `scripts/deploy-azure.ps1 [-Action what-if\|apply]`, or the portal button (same template) |
+| App update | `az vm run-command invoke … "sudo /srv/artex/deploy.sh <tag>"` (installed copy — D-26c), or SSH + the same |
+| SSH access | `scripts/allow-ip.ps1` |
+| Secrets | `scripts/setup-secrets.ps1` |
+| Backups | VM cron (`backup.sh`, MI auth) — unattended once bootstrapped |
+| Publish template | `.github/workflows/publish-template.yml` — the only workflow (D-30) |
 
 `deploy-azure.ps1`: `-Action what-if|apply` (default `what-if`), optional `-Subscription`,
 reads `infra/main.bicepparam`; SSH public key from `$env:ARTEX_SSH_PUBKEY` or prompt — passed
@@ -184,8 +183,7 @@ to Bicep as the `sshPublicKey` **parameter** at deploy time, never written to
 | App secrets (`artex-pg-password`, `artex-runner-token`, `artex-secret-key`) | Azure Key Vault; VM MI reads at bootstrap; one copy in the operator's password manager | repo, GitHub, CI logs |
 | Foundry account key (`artex-foundry-key`) | Azure Key Vault; fetched once by `setup-secrets.ps1`; VM MI reads at bootstrap | repo, GitHub, CI logs, Bicep |
 | Foundry endpoint + model (`artex-foundry-endpoint`, `artex-foundry-model`) | Azure Key Vault (non-secret config, kept in KV so bootstrap needs no extra args) | repo, GitHub, CI logs, Bicep |
-| SSH public key | deploy-time Bicep parameter: `$env:ARTEX_SSH_PUBKEY`/prompt locally; GitHub repo secret `ARTEX_SSH_PUBKEY` in CI | the repo, `main.bicepparam` |
-| `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_SUBSCRIPTION_ID` | GitHub repo secrets, consumed by `azure/login` | the repo |
+| SSH public key | deploy-time Bicep parameter: `$env:ARTEX_SSH_PUBKEY` or an interactive prompt | the repo, `main.bicepparam` |
 | SSH private key | operator's machine / password manager only | anywhere on Azure or in CI |
 | LLM API keys | Azure AI Foundry account key in KV → `.env`; or added/rotated in the ARTEX UI (encrypted in Postgres) | repo, CI |
 
@@ -193,27 +191,24 @@ Nothing above is ever committed. `main.bicepparam` holds only non-sensitive conf
 (region, prefix, sizes, image ref).
 
 App deploys use `az vm run-command` (VM-agent-initiated outbound connection), so **no inbound
-path is ever required** — this works against the ship-closed NSG. No secrets flow through
-GitHub beyond repo **secrets** holding identifiers: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-`AZURE_SUBSCRIPTION_ID` (consumed by `azure/login`; OIDC means no client secret exists) and
-`ARTEX_SSH_PUBKEY` (the *infra* workflow passes it to Bicep as the `sshPublicKey` parameter).
-`deploy.sh` itself needs no secrets at all.
+path is ever required** — this works against the ship-closed NSG. **No secrets flow through
+GitHub at all:** there are no Azure repo secrets, no OIDC identity, and no CI deploy path
+(D-33). The only workflow, `publish-template.yml`, never touches Azure — it compiles Bicep
+offline and uploads a release asset. `deploy.sh` needs no secrets either.
 
-CI least privilege (hard requirements for `setup-github.ps1` and both workflows):
+### CI least privilege
 
-- **Both workflows run in the `production` GitHub environment, which has required reviewers** —
-  a dispatch alone cannot deploy; a human approves each run (D-23). Without this, a
-  `workflow_dispatch` would be a secret-exfiltration path: dispatch → run-command → root →
-  read the KV secrets via the VM MI.
-- The OIDC federated credential is scoped to `repo:<slug>:environment:production` — only this
-  repository's *production* environment deployments can assume the identity.
-- The role assignment for the CI identity is scoped to the **resource group**, never the
-  subscription; `setup-github.ps1` defaults `-Scope` to the RG and refuses subscription scope
-  without an explicit `-ForceSubscriptionScope`.
-- No client secret is created; OIDC only.
-- Every `uses:` in both workflows is pinned to a full commit SHA (with a version comment);
-  each workflow declares a minimal top-level `permissions:` block (e.g.
-  `contents: read`, `id-token: write`) and jobs override further where needed.
+There is one workflow, and it holds the minimum:
+
+- `publish-template.yml` declares `permissions: contents: write` and **nothing else** — no
+  `id-token: write`, so it cannot assume any Azure identity (D-33).
+- It performs no Azure login and reads no repo secrets. `az bicep build` is offline
+  compilation.
+- It cannot reach the VM, Key Vault, or storage. Its only capability is publishing the
+  compiled template as a release asset.
+
+D-23's environment approval gate has **no remaining subject**: it existed to gate a
+`workflow_dispatch` that could reach the VM via run-command, and no such workflow exists.
 
 ## LLM backend — Azure AI Foundry (D-20)
 

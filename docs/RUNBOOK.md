@@ -134,40 +134,33 @@ materialises `/srv/artex/.env` from KV including the four Azure AI Foundry / LLM
    ```
 
    The output contains `agent-ok`. If it hangs or fails, the fabric path is broken — check
-   the NSG fabric rule and the ufw rule. Do not proceed to CI deploys until this passes.
+   the NSG fabric rule and the ufw rule. Do not proceed until this passes.
 
-### 1.5 (Optional) Wire up GitHub Actions
+### 1.5 There is no CI deploy path — by design
 
-> **Not implemented.** `scripts/setup-github.ps1` does not exist in this repository yet —
-> the section below records the *intended* design (D-10). Everything in §1.1–1.4 and §2 is
-> complete and self-contained; this layer is optional and nothing depends on it. Until the
-> script lands, the CI identifiers (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-> `AZURE_SUBSCRIPTION_ID`, `ARTEX_SSH_PUBKEY`) would have to be configured by hand in
-> GitHub repo settings, and no deploy workflow exists to consume them.
+**This repository has exactly one GitHub Actions workflow:**
+`publish-template.yml`, which compiles `infra/main.bicep` and publishes the ARM template as
+the `template` release asset for the README "Deploy to Azure" button (D-30). It has **no
+Azure access** — `GITHUB_TOKEN` with `contents: write`, no OIDC, no repo secrets.
 
-Only if you want the browser/phone dispatch path:
+There is deliberately **no deployment workflow**. Deployment happens by one of two paths:
 
-```powershell
-pwsh scripts/setup-github.ps1
-```
+| Path | Entry point |
+|---|---|
+| **CLI** | `pwsh scripts/deploy-azure.ps1 -Action apply` (§1.1), then §1.2–1.4 |
+| **Portal button** | README "Deploy to Azure", then §1.2–1.4 |
 
-Creates the Entra app registration + OIDC federated credential (environment
-`production`), grants the CI identity its role **scoped to the resource group by default**
-(subscription scope requires an explicit `-ForceSubscriptionScope`), and sets four GitHub repo
-**secrets**: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (consumed by
-`azure/login`; OIDC means no client secret exists) and `ARTEX_SSH_PUBKEY` (the *infra*
-workflow passes it to Bicep as the `sshPublicKey` parameter at deploy time). None of these
-are ever committed to the repo. Idempotent; re-running reuses existing resources.
-No client secret is created.
+Both produce identical infrastructure. A CI deploy layer was considered and rejected
+(**D-33**): it would require an Entra app registration, an OIDC federated credential, and
+repo secrets — a standing credential surface whose only purpose is automated deploys — for a
+single-VM setup that the CLI and the button already cover. D-10 anticipated this ("the local
+path must be proven and complete first; CI is a convenience, not a requirement"); the local
+path is now proven, so the convenience is not wanted.
 
-> **Required (D-23):** configure the `production` environment with **required reviewers** in
-> GitHub repo settings → Environments. Without an approval gate, a `workflow_dispatch` would be
-> a secret-exfiltration path (dispatch → run-command → root → read KV secrets via the VM MI).
-> `setup-github.ps1` prints a reminder if the environment has no reviewers configured.
-
-The script derives the repository slug from the `git remote` / `gh` context (or accepts
-`-Repo owner/name`), so the federated credential's subject matches the repository wherever
-this folder lives — nothing is hardcoded to a location or owner.
+**Consequence:** there are no `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` /
+`AZURE_SUBSCRIPTION_ID` / `ARTEX_SSH_PUBKEY` GitHub repo secrets to configure, no
+`production` environment with required reviewers (D-23 has no remaining subject), and no
+`scripts/setup-github.ps1` to run. Nothing in this runbook depends on any of them.
 
 ### 1.6 Publish the portal template (optional)
 
@@ -205,10 +198,10 @@ If the **VM's** IP changed (rebuild/restart), re-query it with `az vm list-ip-ad
 
 ### 2.2 Update ARTEX
 
-Bump the pinned tag — update `deploy.yml`'s default input and the `-Tag` defaults, **and add
-the new tag → digest to `scripts/pins.txt`** (resolved via
+Bump the pinned tag in **two** places — the `-Tag` default in `scripts/bootstrap.sh` /
+`scripts/deploy.sh`, **and** the new tag → digest in `scripts/pins.txt` (resolved via
 `docker buildx imagetools inspect ghcr.io/baarai/artex:<new-tag>` — D-26a). Tags carry the `v`
-prefix (e.g. `v0.7.3`, D-22). Then:
+prefix (e.g. `v0.7.3`, D-22). There is no CI workflow to update (D-33). Then:
 
 ```powershell
 # Via run-command (works with closed NSG — no inbound path needed). This runs the
@@ -410,9 +403,8 @@ purge protection first (only if you are certain).
 
 **Orphans that survive `az group delete`** (D-26g): the custom *Storage Backup Writer* role
 definition is **subscription-scoped** and stays behind (harmless — remove with
-`az role definition delete` if desired), and the CI Entra app registration (if
-`setup-github.ps1` was run) lives outside the RG — remove it via `az ad app delete` /
-GitHub repo settings. The 90-day purged vault also still bills for retained secrets.
+`az role definition delete` if desired). The 90-day purged vault also still bills for
+retained secrets.
 
 ## 4. Troubleshooting
 

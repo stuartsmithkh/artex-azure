@@ -95,9 +95,14 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   on push to `main` touching `infra/main.bicep` **or** `infra/cloud-init.yml`, plus manual
   dispatch, it runs `az bicep build` and publishes the result as the rolling `template`
   release asset. No Azure login, no OIDC, no repo secrets — only `contents: write`.
-- **Not implemented:** the optional GitHub deploy layer (`infra.yml`, `deploy.yml`,
-  `scripts/setup-github.ps1`, D-10). `docs/RUNBOOK.md` §1.5 documents the intended design
-  and says so explicitly; nothing else depends on it.
+  **This is the ONLY workflow in the repo, and that is final** (**D-33**, not "deferred").
+  There is deliberately **no deployment CI**: no `infra.yml`, no `deploy.yml`, no
+  `scripts/setup-github.ps1`, no Entra app, no OIDC federated credential, no Azure repo
+  secrets. D-10 anticipated "the local path must be proven first"; it now is, and the CI
+  convenience was declined as a standing credential surface for a single-VM repo. Deployment
+  is the CLI (`deploy-azure.ps1`) or the portal button. D-23's approval gate has no
+  remaining subject. `docs/RUNBOOK.md` §1.5 records this.
+- **Never add a deploy workflow** without a new D-entry superseding D-33 and owner approval.
 
 ## Read first
 
@@ -106,7 +111,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-32** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-33** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -137,8 +142,8 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-32**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-32, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-33**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-34, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 

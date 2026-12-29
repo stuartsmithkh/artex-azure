@@ -28,8 +28,8 @@ The app runs under **Docker Compose**, reads its secrets from Key Vault through 
 - **Fail-closed network posture.** The NSG admits **zero inbound traffic** except the Azure platform fabric and a temporary rule for your current IP. The app itself is loopback-only.
 - **Least privilege, actually enforced.** The VM's identity gets a custom *Storage Backup Writer* role with **no delete permission**, scoped to the backup container — and *Key Vault Secrets User* scoped **per secret**, not per vault.
 - **No secrets in the repo, ever.** Application secrets are generated once into Key Vault and never regenerated. Your SSH key is a required Bicep parameter with **no default** and is never committed.
-- **Local-first.** GitHub Actions is optional and manual-only. Provision, update, back up, and restore entirely from your laptop with `az` and `pwsh`. Every CI path has a CLI equivalent.
-- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 32 decisions, D-01 … D-32.
+- **Local-first, no CI deployment.** Provision, update, back up, and restore entirely from your laptop with `az` and `pwsh`. There is deliberately **no deployment workflow** — the CLI and the portal button run the same template, so CI would be a third path to the same place, at the cost of a standing Azure credential (D-33).
+- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 33 decisions, D-01 … D-33.
 
 ## At a glance
 
@@ -124,7 +124,7 @@ Everything else — region, VM size, disk sizes, Foundry model and SKU — is pr
 
 Built around a fail-closed posture:
 
-- **No secrets in the repo.** Application secrets live in Key Vault, fetched by the VM's managed identity. The SSH public key is a required Bicep parameter with **no default**; CI identifiers (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`) live in GitHub repo **secrets**. Only non-sensitive config is committed.
+- **No secrets in the repo.** Application secrets live in Key Vault, fetched by the VM's managed identity. The SSH public key is a required Bicep parameter with **no default**. There are no GitHub repo secrets at all — the one workflow has no Azure access. Only non-sensitive config is committed.
 - **Least privilege.** Custom *Storage Backup Writer* role — **no delete** — scoped to the backup container. *Key Vault Secrets User* scoped **per secret**.
 - **Network closed by default.** NSG admits nothing inbound except the Azure fabric and a temporary SSH rule for your IP; ARTEX is loopback-only.
 - **Repository hygiene.** `.gitignore` blocks `.env` files and temporary deploy artefacts from ever being staged.
@@ -152,7 +152,7 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-32) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-33) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 

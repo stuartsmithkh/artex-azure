@@ -140,6 +140,10 @@ from the operator's PowerShell; bootstrap installs `deploy.sh`/`backup.sh` into
 **Superseded in part by D-19a and D-26c:** scripts are now streamed over SSH stdin — never
 scp'd — and the whole `scripts/` tree is streamed as a tarball; bootstrap installs from it.
 
+**Superseded in part by D-33:** `setup-github.ps1` is listed above as an operator script but
+was never built and will not be — there is no CI deployment layer. The PowerShell-for-
+operators rule stands for every script that does exist.
+
 **Why:** The operator works cross-platform in PowerShell; the VM is Linux-only by design, so
 its scripts need no cross-platform layer.
 
@@ -318,6 +322,10 @@ are immutable. The `v` prefix is a factual correction verified against upstream;
 
 **Mechanism (D-26a):** `scripts/pins.txt` maps each deployed GHCR image+tag to its digest;
 `deploy.sh` pulls **by digest** and refuses to deploy an unpinned tag.
+
+**Superseded in part by D-33:** the digest-pinning rule is unchanged, but `deploy.yml` no
+longer exists and never did — the version pin lives in `bootstrap.sh`/`deploy.sh` and
+`scripts/pins.txt` only. Nothing here is weakened; one of the two places it named is gone.
 
 ## D-23 — CI `production` environment with required reviewers
 
@@ -745,3 +753,62 @@ contract cloud-init and the disk layout rely on.
 **Note.** This entry supersedes the *offer and sku* in D-12 and D-25d(d), and
 the *default value* of `imageVersion`. It does not revisit the choice of Ubuntu
 24.04 LTS gen2 itself, nor the D-25d point about extension operations.
+
+---
+
+## D-33 — The GitHub deployment layer is permanently out of scope
+
+**Decision.** This repository keeps exactly one workflow,
+`.github/workflows/publish-template.yml`. There is **no deployment CI** and none will be
+added: no `infra.yml`, no `deploy.yml`, no `scripts/setup-github.ps1`, no Entra app
+registration, no OIDC federated credential, no `production` GitHub environment, and no Azure
+repo secrets. Deployment is the operator CLI (`scripts/deploy-azure.ps1`) or the README
+"Deploy to Azure" portal button (D-30).
+
+**Why.** D-10 deferred the CI layer on the grounds that "the local path must be proven and
+complete first; CI is a convenience, not a requirement." The local path is now complete and
+verified offline, so the remaining question is whether that convenience is worth its cost —
+and it is not, for this repository:
+
+1. **Nothing was ever built.** `.github/workflows/` contains one file and
+   `scripts/setup-github.ps1` never existed. This decision removes planned work and
+   documentation that described it; it deletes no working pipeline.
+
+2. **The cost is a standing credential surface.** Wiring CI deploys means an Entra app
+   registration plus an OIDC federated credential that a remote actor can assume, and repo
+   secrets holding the identifiers. The blast radius of a compromised dispatch is documented
+   in D-23: dispatch → `run-command` → root on the VM → read Key Vault secrets through the
+   VM's managed identity. That is a lot of machinery and a lot of attack surface to protect,
+   for a single VM that one person operates.
+
+3. **The threat model got worse, not better, once the repo goes public.** A public
+   `workflow_dispatch` trigger plus a credential that can reach a VM as root is exactly the
+   combination this design has been avoiding since D-10 and D-23.
+
+4. **The capability is genuinely redundant.** The portal button already triggers a
+   deployment from a browser or a phone; `deploy-azure.ps1` does the same from a terminal;
+   and both run the identical template. A CI path would be a third way to do something
+   already covered two ways.
+
+5. **D-10's own condition was met.** Once the local path is proven, CI is optional. Declining
+   it is the honest reading of that rationale, not a departure from it.
+
+**What this does not change.** D-10's reasoning stands as written — it is the record of why
+the layer was optional in the first place, and this entry is where the option was declined.
+D-23's required-reviewer gate is not reversed; it simply has no subject left, because no
+workflow remains that could dispatch to a VM. If a deployment workflow is ever wanted, it
+needs a new entry superseding this one and explicit owner approval — see `AGENTS.md`.
+
+**Rejected:** (a) keeping the CI layer as documented-but-unbuilt — that is what the previous
+state did, and it left `docs/RUNBOOK.md` §1.5 describing a script that does not exist, with
+an operator following it hitting a dead end; (b) implementing it now to have the option —
+building it to avoid deciding would add the credential surface with no proven need;
+(c) keeping only a `what-if` workflow with no apply path — safer, but it still needs the
+same Entra app and OIDC identity, so most of the cost buys a preview of something the
+operator can already run locally in seconds; (d) deleting D-10 and D-23 — this repo does not
+rewrite history; the trail stays auditable.
+
+**Applied to:** `docs/ARCHITECTURE.md` (layout tree, deployment model table, secret handling,
+CI least privilege, version pin — now two places not three, portability note),
+`docs/RUNBOOK.md` (§1.5 rewritten as a pointer, §1.4 "do not proceed to CI deploys",
+§2.2 pin bump, §3 orphans), `AGENTS.md`.
