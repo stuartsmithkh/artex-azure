@@ -12,6 +12,9 @@
 *.bicepparam.local
 secrets.json
 
+# Bicep build output — generated ARM, never committed (rebuilt by az bicep build).
+infra/main.json
+
 # ── Local tooling / OS noise ───────────────────────────────────────────────
 *.log
 .log/
