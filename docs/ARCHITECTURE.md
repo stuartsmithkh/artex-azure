@@ -76,6 +76,7 @@ OS disk.
 ```
 artex-azure/
 ├── .gitignore                   # blocks .env files + temp deploy artefacts from staging
+├── .gitattributes               # *.sh/pins.txt forced LF (never CRLF-streamed to the VM)
 ├── infra/
 │   ├── main.bicep               # all resources + orchestration (VM, MI, KV, storage,
 │   │                            #   Foundry account/project/deployment, role
