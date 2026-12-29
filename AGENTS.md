@@ -117,6 +117,11 @@ The docs are the contract. In order:
    accepted-risk register.
 5. `docs/RUNBOOK.md` — the operating procedures the scripts must support.
 
+Non-normative reference: `docs/COSTS.md` — estimated Azure cost of the default configuration.
+It is derived from the default parameter values in `infra/main.bicep`, so **if you change a
+default (VM size, disk sizes, Foundry SKU/capacity), update `docs/COSTS.md` in the same change.**
+Its figures are estimates from the public Azure Retail Prices API, not quotes.
+
 If implementation reality and the docs disagree, **stop and flag it** — never silently
 change the design. Where the docs reference upstream ARTEX details (compose structure, env
 var names, image refs), verify against the real upstream repo and reconcile in the docs

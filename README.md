@@ -166,6 +166,7 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-34) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
+| [docs/COSTS.md](docs/COSTS.md) | Estimated Azure cost of the default configuration, and how to control it |
 
 ## Contributing
 
