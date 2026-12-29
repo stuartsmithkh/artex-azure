@@ -32,7 +32,11 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   **17 resources**, compiled cleanly. Two least-privilege pieces deliberately live in the
   operator scripts rather than here — see D-31.
 - **`main.bicepparam`** — non-secret defaults only. `sshPublicKey` is deliberately absent
-  (D-06); `resourceSuffix` and `sshPublicKey` are the only required parameters.
+  (D-06); `resourceSuffix` and `sshPublicKey` are the only required parameters. The VM image
+  is `Canonical:ubuntu-24_04-lts:server`, version **pinned** to `24.04.202612220` (D-32 — the
+  `0001-com-ubuntu-server-noble` / `24_04-lts-gen2` pair in D-12/D-25d does not exist in the
+  Marketplace catalog and would fail VM creation). Bump the version deliberately, never
+  `latest`.
 - **`cloud-init.yml`** — VM first-boot hardening implementing every item in
   `docs/SECURITY.md` → "VM hardening": IMDS/host-agent isolation as a script plus the
   `artex-imds-isolation` systemd unit (D-17), ordered ufw allowances, SSH hardening,
@@ -102,7 +106,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-31** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-32** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -133,7 +137,7 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-31**); every non-obvious choice has its
+`docs/DECISIONS.md` is the decision log (**D-01…D-32**); every non-obvious choice has its
 rationale there. Record new choices as **new** entries (D-32, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.

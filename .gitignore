@@ -19,6 +19,9 @@ secrets.json
 infra/main.json
 
 # ── Local tooling / OS noise ───────────────────────────────────────────────
+# Agent working notes / handover files — local only, never part of the repo.
+.pi/
+
 *.log
 .log/
 .DS_Store

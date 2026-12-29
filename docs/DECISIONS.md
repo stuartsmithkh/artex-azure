@@ -353,7 +353,9 @@ gives the operator a real checklist and sets correct expectations for restore an
 rotation:** set secret values via `az keyvault secret set --file` (0600 temp) or stdin — never
 `--value` (leaks into shell history and the process list). (c) **ufw must explicitly `allow
 22/tcp`** before enabling default-deny inbound, or first-boot SSH is cut. (d) The VM image
-reference is publisher `Canonical` / offer `0001-com-ubuntu-server-noble` / sku `24_04-lts-gen2`;
+reference is publisher `Canonical` / offer `0001-com-ubuntu-server-noble` / sku `24_04-lts-gen2`
+(**D-32 corrects the offer and sku** — that pair does not exist in the Marketplace catalog; the
+`allowExtensionOperations` point in this entry is unaffected);
 `allowExtensionOperations` is an **image feature, not a VM property**, so it is removed from the
 VM spec. (e) The repo grep audit (AGENTS.md → Verification) **whitelists `DECISIONS.md`** so the legitimate
 historical "Blob Data Contributor" references in D-08/D-11 are not false-flagged (D-16 supersedes
@@ -690,3 +692,56 @@ deploy-time secret resources in ARM state that `setup-secrets.ps1` then has to
 **Note.** This entry supersedes the placement (not the substance) of the
 per-secret assignments and the custom role definition described in earlier
 entries. Their rationale stands; only *where* they are declared changed.
+
+---
+
+## D-32 — Ubuntu 24.04 image reference: correct offer/sku, and pin the version
+
+**Decision:** The VM image reference is publisher `Canonical`, offer
+`ubuntu-24_04-lts`, sku `server` (the gen2 SKU), with `imageVersion` **pinned**
+to `24.04.202612220` in `infra/main.bicepparam`. This supersedes the offer/sku
+recorded in D-12 and D-25d(d). Everything else in those entries stands — in
+particular that `allowExtensionOperations` is an image feature and not a VM
+property, and that the image is Ubuntu 24.04 LTS gen2.
+
+**Why:** The offer and sku previously specified — `0001-com-ubuntu-server-noble`
+/ `24_04-lts-gen2` — **do not exist** in the Azure Marketplace catalog. A VM
+create against them fails, and the VM is the central resource the whole
+deploy hangs off, so this broke provisioning outright. For 24.04 Canonical
+dropped the `0001-com-ubuntu-server-<codename>` scheme that 22.04 used; their
+own documentation lists Server / AMD64 / **Gen2** as
+`Canonical:ubuntu-24_04-lts:server:latest`, with `server-gen1` as the gen1
+variant.
+
+**Evidence** (read-only `az vm image list` against the target subscription):
+
+| Offer | Images returned |
+|---|---|
+| `0001-com-ubuntu-server-noble` (as previously specified) | **0** |
+| `0001-com-ubuntu-server-jammy` (22.04, control) | 631 |
+| `ubuntu-24_04-lts` (newly specified) | 683 |
+
+The jammy row is the control that makes the empty noble result meaningful: the
+`0001-com-ubuntu-server-*` scheme is queryable and returns data for 22.04, so
+noble's empty result reflects a missing offer rather than a broken query. Under
+`ubuntu-24_04-lts` the `server` SKU has 120 x64 versions, newest
+`24.04.202612220` with `imageState: Active`.
+
+**The version is now pinned rather than `latest`.** D-12 called for a pinned
+version but the parameter defaulted to `latest` and `main.bicepparam` did not
+override it, so a first apply would have taken whatever Canonical published
+that day. That defeats reproducibility and quietly desynchronises the deployed
+OS from the image digests pinned in `scripts/pins.txt`. Bumping is a deliberate
+edit to `main.bicepparam`, with the listing command recorded in that file.
+
+**Rejected:** (a) leaving the reference as-is and pinning only the version —
+pointless, since the offer does not resolve; (b) setting `imageVersion =
+'latest'` with the corrected offer — still floating, and still defeats the
+pin; (c) moving to 25.x/26.x or a different distro — out of scope, and 24.04
+LTS is the supported baseline the rest of the design assumes; (d) pinning a
+`server-gen1` SKU — the design is gen2 (UEFI), and gen1 would change the boot
+contract cloud-init and the disk layout rely on.
+
+**Note.** This entry supersedes the *offer and sku* in D-12 and D-25d(d), and
+the *default value* of `imageVersion`. It does not revisit the choice of Ubuntu
+24.04 LTS gen2 itself, nor the D-25d point about extension operations.

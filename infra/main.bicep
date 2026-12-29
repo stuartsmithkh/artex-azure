@@ -42,13 +42,19 @@ param osDiskSizeGb int = 128
 @minValue(64)
 param dataDiskSizeGb int = 256
 
-// Ubuntu 24.04 LTS gen2 image reference (D-25d). allowExtensionOperations is an
-// IMAGE FEATURE, not a VM property — nothing to set here (D-25d).
+// Ubuntu 24.04 LTS (Noble) gen2 image reference (D-25d, corrected by D-32).
+// D-32: the offer/sku are 'ubuntu-24_04-lts' / 'server' — NOT the
+// '0001-com-ubuntu-server-noble' / '24_04-lts-gen2' pair that D-12/D-25d
+// assumed. That offer does not exist in the Azure Marketplace catalog, so a
+// VM create against it fails. For 24.04 Canonical dropped the
+// '0001-com-ubuntu-server-<codename>' scheme; 'server' is the gen2 SKU and
+// 'server-gen1' the gen1 one. allowExtensionOperations is an IMAGE FEATURE, not
+// a VM property — nothing to set here (D-25d).
 param imagePublisher string = 'Canonical'
-param imageOffer string = '0001-com-ubuntu-server-noble'
-param imageSku string = '24_04-lts-gen2'
-@description('Image version. D-12: pin before first apply; "latest" only for what-if rehearsal.')
-param imageVersion string = 'latest'
+param imageOffer string = 'ubuntu-24_04-lts'
+param imageSku string = 'server'
+@description('Image version, pinned (D-32). Bump deliberately; do not revert to "latest" — a floating version breaks redeploys and reproducibility.')
+param imageVersion string = '24.04.202612220'
 
 // Azure AI Foundry model deployment (D-20 mechanism, D-27 defaults).
 param foundryModelName string = 'gpt-6-luna'

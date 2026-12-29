@@ -30,14 +30,20 @@ param vmSize = 'Standard_D4s_v5'
 param osDiskSizeGb = 128
 param dataDiskSizeGb = 256
 
-// ── Image (D-25d) ───────────────────────────────────────────────────────────
-// D-12: pin `imageVersion` to a specific image version before the first
-// production apply. "latest" is only appropriate for a what-if rehearsal.
-// Verify the exact version with:
-//   az vm image list --publisher Canonical --offer 0001-com-ubuntu-server-noble \
-//     --sku 24_04-lts-gen2 --location swedencentral --output table
-// then set it here, e.g.  param imageVersion = '24.04.202512010'
-param imageVersion = 'latest'
+// ── Image (D-25d, corrected by D-32) ─────────────────────────────────────────
+// Pinned (D-32) — do not set this back to 'latest'; a floating image version
+// makes redeploys and the digest pins in scripts/pins.txt non-reproducible.
+//
+// D-32: the offer/sku are 'ubuntu-24_04-lts' / 'server' (gen2). The
+// '0001-com-ubuntu-server-noble' / '24_04-lts-gen2' pair assumed by D-12/D-25d
+// does not exist in the Marketplace catalog and would fail VM creation.
+//
+// To bump to a newer patch release, list what is actually available and take
+// the newest x64 entry whose imageState is 'Active':
+//   az vm image list --publisher Canonical --offer ubuntu-24_04-lts --sku server \
+//     --all --output table
+// then set it here, e.g.  param imageVersion = '24.04.202701010'
+param imageVersion = '24.04.202612220'
 
 // ── Azure AI Foundry model deployment (D-20 mechanism, D-27 defaults) ───────
 // Model availability is region-dependent (D-27): confirm before the first apply

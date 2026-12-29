@@ -42,7 +42,7 @@ tags to them.
 |---|---|
 | Resource group | created on first deploy |
 | VNet / subnet | `10.0.0.0/16` / `10.0.0.0/24`, NSG attached (D-21) |
-| VM | `Standard_D4s_v5` (4 vCPU / 16 GB), Ubuntu 24.04 LTS gen2 (publisher `Canonical`, offer `0001-com-ubuntu-server-noble`, sku `24_04-lts-gen2`, version pinned in bicepparam), SSH key injected by the platform via osProfile (no password auth), **system-assigned managed identity**. Extension operations (`az vm run-command`) are an **image feature**, not a VM property — nothing to set (D-25d) |
+| VM | `Standard_D4s_v5` (4 vCPU / 16 GB), Ubuntu 24.04 LTS gen2 (publisher `Canonical`, offer `ubuntu-24_04-lts`, sku `server`, version pinned to `24.04.202612220` in bicepparam — **D-32**; the `0001-com-ubuntu-server-noble` / `24_04-lts-gen2` pair assumed by D-12/D-25d does not exist in the Marketplace catalog), SSH key injected by the platform via osProfile (no password auth), **system-assigned managed identity**. Extension operations (`az vm run-command`) are an **image feature**, not a VM property — nothing to set (D-25d) |
 | OS disk | 128 GB `StandardSSD_LRS`, platform-managed at-rest encryption |
 | Data disk | 256 GB `Premium_LRS`, mounted `/srv/artex` by UUID in fstab, growable online |
 | Public IP | Dynamic, Standard SKU |
