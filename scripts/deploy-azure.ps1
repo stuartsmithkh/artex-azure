@@ -117,6 +117,12 @@ $location       = Get-BicepParamValue -Content $paramsContent -Name 'location'
 $resourceSuffix = Get-BicepParamValue -Content $paramsContent -Name 'resourceSuffix'
 
 if ([string]::IsNullOrWhiteSpace($prefix))         { throw "Could not read 'prefix' from $paramsFile" }
+# Same naming rules as resourceSuffix: the prefix is embedded in globally-unique
+# storage / Key Vault / Foundry names (lowercase alphanumeric). Fail fast with a
+# clear message instead of a cryptic Azure name error at deploy time.
+if ($prefix -cnotmatch '^[a-z0-9]{1,15}$') {
+    throw "prefix '$prefix' is invalid: it must be 1-15 lowercase letters/digits, because it is embedded in globally-unique Azure resource names. Fix it in $paramsFile."
+}
 if ([string]::IsNullOrWhiteSpace($location))       { throw "Could not read 'location' from $paramsFile" }
 if ([string]::IsNullOrWhiteSpace($resourceSuffix)) { throw "Could not read 'resourceSuffix' from $paramsFile" }
 # D-28: the suffix is appended to globally-unique Azure resource names (storage,

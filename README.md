@@ -18,7 +18,7 @@ Prefer a terminal? **[Five commands from your laptop](#quick-start)** — no por
 
 A production-shaped Azure deployment for ARTEX, an autonomous penetration-testing platform. It provisions the **whole stack as infrastructure**: the VM, Key Vault, backup storage, a locked-down NSG, and an **Azure AI Foundry** account for the LLM backend.
 
-The app runs under **Docker Compose**, reads its secrets from Key Vault through a **managed identity** (nothing on disk in the clear), and is reachable **only through an SSH tunnel** — the console binds to loopback and the NSG has no rule for any application port, so there is no public app port and no reverse proxy.
+The app runs under **Docker Compose**, pulls its secrets from Key Vault through a **managed identity** (no credentials in the repo or in the deploy command line; they land in a root-only 0600 `.env` on the VM, owned by the service account), and is reachable **only through an SSH tunnel** — the console binds to loopback and the NSG has no rule for any application port, so there is no public app port and no reverse proxy.
 
 **What this is not:** not a Kubernetes chart, not a Terraform module, not a SaaS, and not a tool for attacking systems you do not own.
 
@@ -29,7 +29,7 @@ The app runs under **Docker Compose**, reads its secrets from Key Vault through 
 - **Least privilege, actually enforced.** The VM's identity gets a custom *Storage Backup Writer* role with **no delete permission**, scoped to the backup container — and *Key Vault Secrets User* scoped **per secret**, not per vault.
 - **No secrets in the repo, ever.** Application secrets are generated once into Key Vault and never regenerated. Your SSH key is a required Bicep parameter with **no default** and is never committed.
 - **Local-first, no CI deployment.** Provision, update, back up, and restore entirely from your laptop with `az` and `pwsh`. There is deliberately **no deployment workflow** — the CLI and the portal button run the same template, so CI would be a third path to the same place, at the cost of a standing Azure credential (D-33).
-- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 34 decisions, D-01 … D-34.
+- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 36 decisions, D-01 … D-36.
 
 ## At a glance
 
@@ -67,7 +67,7 @@ Full design, the complete resource list, VM data layout, and the deployment and 
 - **Azure AI Foundry LLM backend** — model, version, SKU, and rate limit are all parameters; consumed by ARTEX through its OpenAI-compatible endpoint.
 - **Managed-identity secret access** — six secrets fetched from Key Vault at bootstrap; never written to disk in the clear, never passed as a CLI argument.
 - **SSH-tunnel-only access** — no inbound app port, no public IP exposure, no reverse proxy.
-- **Nightly encrypted backups** — `pg_dump` plus `keys/` and `data/` tars to blob storage via managed identity, with automatic 14-day expiry.
+- **Nightly backups** — `pg_dump` plus `keys/` and `data/` tars to blob storage via managed identity, with automatic 14-day expiry. Backups are encrypted **at rest** by Azure Storage (not end-to-end encrypted); see the accepted-risk register in `docs/SECURITY.md`.
 - **Hardened host** — IMDS/host-agent isolation for Docker bridge traffic, `ufw` mirroring the NSG, key-only SSH for a single user, `fail2ban`, automatic security updates, loopback-only app bind.
 - **Idempotent by construction** — re-running a step is safe; secrets are never regenerated once created.
 
@@ -163,7 +163,7 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-34) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-36) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 | [docs/COSTS.md](docs/COSTS.md) | Estimated Azure cost of the default configuration, and how to control it |

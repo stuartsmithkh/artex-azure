@@ -69,6 +69,14 @@ if [[ ! "$SUFFIX" =~ ^[a-z0-9]{1,15}$ ]]; then
   echo "       This must match the resourceSuffix used when the VM was provisioned (D-28)." >&2
   exit 2
 fi
+# Same character rules as the Bicep naming vars (storage '<prefix>st<suffix>' etc.
+# are lowercase-alphanumeric); fail fast here rather than with a confusing
+# "Could not read secret" error from a Key Vault name that can never exist.
+if [[ ! "$PREFIX" =~ ^[a-z0-9]{1,15}$ ]]; then
+  echo "ERROR: -Prefix must be 1-15 characters: lowercase letters and digits only (got '$PREFIX')." >&2
+  echo "       This must match the 'prefix' used when the infrastructure was provisioned." >&2
+  exit 2
+fi
 if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "ERROR: -Tag must look like vMAJOR.MINOR.PATCH with the leading v (D-22), got '$TAG'." >&2
   exit 2
@@ -207,6 +215,25 @@ cat > /etc/cron.d/artex-backup <<EOF
 EOF
 chmod 644 /etc/cron.d/artex-backup
 chown root:root /etc/cron.d/artex-backup
+
+# Rotate the cron redirect log so it cannot grow without bound
+# (cron's >> redirection has no size cap of its own).
+log "Installing logrotate config for ${BASE}/backups/backup.log."
+install -d -m 755 /etc/logrotate.d
+cat > /etc/logrotate.d/artex-backup <<EOF
+# Managed by bootstrap.sh — cap the nightly backup cron log.
+${BASE}/backups/backup.log {
+    weekly
+    maxsize 10M
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+chmod 644 /etc/logrotate.d/artex-backup
+chown root:root /etc/logrotate.d/artex-backup
 
 # --------------------------------------------------------------- start stack
 # Validated invocation: project-directory + env-file + ghcr compose file ONLY

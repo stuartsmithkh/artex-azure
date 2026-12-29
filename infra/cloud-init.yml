@@ -82,17 +82,33 @@ write_files:
         fi
       }
 
-      # 1) Interface-scoped: any packet entering via a Docker bridge interface.
-      #    docker0 is the default bridge; br-* are user-defined (compose)
-      #    networks. Wildcard interface matching works with iptables-nft.
+      # add_drop_optional — like add_drop, but tolerates a backend that rejects the
+      # rule (logs a warning and continues). Used only for the interface-wildcard
+      # rules below: whether iptables-nft accepts `-i br-*` is not guaranteed by
+      # any documentation, and these rules are belt-and-braces — the source-subnet
+      # rules further down are the load-bearing protection and are always strict.
+      add_drop_optional() {
+        if ! iptables -C DOCKER-USER "$@" -j DROP 2>/dev/null; then
+          if ! iptables -I DOCKER-USER "$@" -j DROP 2>/dev/null; then
+            echo "artex-imds-isolation: WARNING: backend rejected 'iptables -I DOCKER-USER $* -j DROP' (interface-wildcard rules are optional; subnet rules still apply)" >&2
+          fi
+        fi
+      }
+
+      # 1) Interface-scoped (optional, defence in depth): any packet entering via
+      #    a Docker bridge interface. docker0 is the default bridge; br-* are
+      #    user-defined (compose) networks. nftables itself supports '*' in
+      #    interface names, but the iptables-nft translation of '-i br-*' is not
+      #    documented as stable, so failures here warn instead of aborting.
       for iface in docker0 'br-*'; do
-        add_drop -i "$iface" -d "$IMDS"
-        add_drop -i "$iface" -d "$AGENT"
+        add_drop_optional -i "$iface" -d "$IMDS"
+        add_drop_optional -i "$iface" -d "$AGENT"
       done
 
-      # 2) Source-scoped (defence in depth): Docker's default address pools.
+      # 2) Source-scoped (the load-bearing rules): Docker's default address pools.
       #    docker0 = 172.17.0.0/16; user-defined networks increment upward from
-      #    172.18.0.0/16 (default pool runs to 172.31.0.0/16).
+      #    172.18.0.0/16 (default pool runs to 172.31.0.0/16). Exact CIDR matches
+      #    are universally supported; a failure here aborts the script (set -e).
       for subnet in \
         172.17.0.0/16 172.18.0.0/16 172.19.0.0/16 172.20.0.0/16 \
         172.21.0.0/16 172.22.0.0/16 172.23.0.0/16 172.24.0.0/16 \

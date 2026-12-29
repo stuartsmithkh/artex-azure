@@ -43,14 +43,28 @@ fi
 # ------------------------------------------------- IMDS isolation precondition
 # D-17: the DOCKER-USER drops from cloud-init MUST be present before we start
 # untrusted task containers. Fail loudly rather than run without isolation.
+# The source-subnet rules are the load-bearing protection and are checked
+# STRICTLY. The interface rules are defence in depth; the '-i br-*' wildcard is
+# not guaranteed to be accepted by every iptables backend (see
+# artex-imds-isolation.sh), so it is checked best-effort: present-or-warn,
+# never blocking a deploy that has the subnet rules in place.
 log "Verifying IMDS / host-agent isolation (DOCKER-USER drops, D-17)."
 check_drop() { # check_drop <match-args...>
   iptables -C DOCKER-USER "$@" -j DROP 2>/dev/null \
     || die "Missing isolation rule: iptables -C DOCKER-USER $* -j DROP. Re-run cloud-init's /usr/local/sbin/artex-imds-isolation.sh (systemctl restart artex-imds-isolation) before deploying."
 }
+check_drop_optional() { # check_drop_optional <match-args...> — warn, never block
+  iptables -C DOCKER-USER "$@" -j DROP 2>/dev/null \
+    || log "WARNING: interface-scoped drop absent (iptables -C DOCKER-USER $* -j DROP). Subnet-scoped rules cover the same traffic; see artex-imds-isolation.sh."
+}
 for iface in docker0 'br-*'; do
-  check_drop -i "$iface" -d 169.254.169.254
-  check_drop -i "$iface" -d 168.63.129.16
+  if [ "$iface" = 'docker0' ]; then
+    check_drop -i "$iface" -d 169.254.169.254
+    check_drop -i "$iface" -d 168.63.129.16
+  else
+    check_drop_optional -i "$iface" -d 169.254.169.254
+    check_drop_optional -i "$iface" -d 168.63.129.16
+  fi
 done
 for subnet in \
   172.17.0.0/16 172.18.0.0/16 172.19.0.0/16 172.20.0.0/16 \
@@ -91,6 +105,10 @@ pin_for() { # pin_for <image:tag> -> digest or empty
   awk -v ref="$1" '$1 == ref { print $2 }' "$PINS_FILE"
 }
 
+sha_for() { # sha_for <image:tag> -> optional expected source commit SHA (3rd column), or empty
+  awk -v ref="$1" '$1 == ref { print $3 }' "$PINS_FILE"
+}
+
 for image in artex artex-runner artex-worker artex-egress-proxy; do
   ref="ghcr.io/baarai/${image}:${TARGET_TAG}"
   digest="$(pin_for "$ref")"
@@ -119,6 +137,18 @@ if ! git -C "$BASE/app" fetch --tags origin 2>/dev/null; then
 fi
 git -C "$BASE/app" checkout --force "$COMMIT_REF" \
   || die "git checkout of '${COMMIT_REF}' failed."
+# Optional source pin (third column of pins.txt): images are digest-pinned, but a
+git tag is mutable — if pins.txt records the commit SHA the tag pointed at when
+# the digests were resolved, verify the checkout matches so a moved/force-pushed
+# upstream tag cannot silently change the deployed source. Absent column = no check.
+EXPECTED_SHA="$(sha_for "ghcr.io/baarai/artex:${TARGET_TAG}")"
+if [ -n "$EXPECTED_SHA" ]; then
+  ACTUAL_SHA="$(git -C "$BASE/app" rev-parse HEAD)"
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    die "Source pin mismatch: pins.txt expects ${TARGET_TAG} @ ${EXPECTED_SHA}, checkout gave ${ACTUAL_SHA}. The upstream tag appears to have moved — re-verify the release and update pins.txt (D-26a)."
+  fi
+  log "Source pin verified: ${TARGET_TAG} @ ${EXPECTED_SHA}"
+fi
 git -C "$BASE/app" log -1 --oneline
 chown -R artex:artex "$BASE/app"
 

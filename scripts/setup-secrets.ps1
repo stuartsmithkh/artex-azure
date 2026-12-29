@@ -109,6 +109,8 @@ if ($Subscription) { Write-Ok "Subscription   : $Subscription" }
 # ---------------------------------------------------------------------------
 
 # List resource names of one type inside the target resource group.
+# Fails loudly on an az error (auth, RBAC, bad RG) instead of returning @() —
+# an empty result must mean "no such resources", not "the call failed".
 function Get-RgResourceNames {
     param(
         [Parameter(Mandatory)][string] $ResourceGroup,
@@ -117,8 +119,10 @@ function Get-RgResourceNames {
     $azArgs = @('resource', 'list', '--resource-group', $ResourceGroup,
                 '--resource-type', $Type, '--query', '[].name', '-o', 'tsv')
     if ($Subscription) { $azArgs += @('--subscription', $Subscription) }
-    $out = & az @azArgs 2>$null
-    if ($LASTEXITCODE -ne 0) { return @() }
+    $out = & az @azArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "'az resource list' failed for type '$Type' in RG '$ResourceGroup':`n$($out -join "`n")"
+    }
     return @($out | ForEach-Object { ("$_").Trim() } | Where-Object { $_ })
 }
 
@@ -189,8 +193,7 @@ function Ensure-KvSecretRoleAssignment {
     param(
         [Parameter(Mandatory)][string] $SecretName,
         [Parameter(Mandatory)][string] $VaultId,
-        [Parameter(Mandatory)][string] $VmPrincipalId,
-        [Parameter(Mandatory)][string] $SubscriptionId
+        [Parameter(Mandatory)][string] $VmPrincipalId
     )
     $secretId = "$VaultId/secrets/$SecretName"
     $listArgs = @('role', 'assignment', 'list', '--scope', $secretId,
@@ -345,18 +348,12 @@ $vaultId = (& az keyvault show --name $kvName --resource-group $ResourceGroup --
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vaultId)) {
     throw "Could not resolve the resource id of Key Vault '$kvName'."
 }
-$subscriptionId = if ($Subscription) {
-    $Subscription
-} else {
-    ((& az account show --query 'id' -o tsv 2>$null) -as [string])
-}
-if ([string]::IsNullOrWhiteSpace($subscriptionId)) { throw 'Could not resolve the subscription id.' }
 
 $granted = 0
 foreach ($name in @('artex-pg-password', 'artex-runner-token', 'artex-secret-key',
                     'artex-foundry-key', 'artex-foundry-endpoint', 'artex-foundry-model')) {
     if (Ensure-KvSecretRoleAssignment -SecretName $name -VaultId $vaultId `
-            -VmPrincipalId $vmPrincipalId -SubscriptionId $subscriptionId) {
+            -VmPrincipalId $vmPrincipalId) {
         Write-Ok "Granted 'Key Vault Secrets User' on '$name' to the VM identity."
         $granted++
     }

@@ -32,7 +32,8 @@ pwsh scripts/deploy-azure.ps1 -Action what-if
 pwsh scripts/deploy-azure.ps1 -Action apply
 ```
 
-Or via the optional GitHub workflow *infra* with `action=apply`.
+(There is no CI deployment path — the CLI or the portal button are the only two
+ways to deploy; see §1.5 and D-33.)
 
 Set the SSH public key beforehand via `$env:ARTEX_SSH_PUBKEY`, or paste it when prompted.
 The public key is **never committed**: `deploy-azure.ps1` passes it to Bicep as the
@@ -211,8 +212,7 @@ az vm run-command invoke -g artex-rg -n artex-vm `
   --scripts "sudo /srv/artex/deploy.sh <tag>"
 ```
 
-Or via the optional *deploy* workflow (dispatch with the new tag — same command). Or SSH in
-and run `sudo /srv/artex/deploy.sh <tag>`.
+Or SSH in and run `sudo /srv/artex/deploy.sh <tag>` (there is no CI deploy workflow — D-33).
 
 `deploy.sh` is idempotent: fetch tag → checkout → **pull by digest (refuses unpinned tags —
 D-26a)** → `up -d` → loopback health-check. It refuses to run before bootstrap and prints

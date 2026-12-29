@@ -153,10 +153,14 @@ resource pip 'Microsoft.Network/publicIPAddresses@2024-01-01' = {
   location: location
   tags: tags
   sku: {
-    name: 'Standard' // Dynamic, Standard SKU (D-05)
+    name: 'Standard'
   }
   properties: {
-    publicIPAllocationMethod: 'Dynamic'
+    // Standard SKU supports STATIC allocation only (Basic SKU — the Dynamic one —
+    // was retired 2025-09-30). Standard+Dynamic is rejected by ARM at deploy time.
+    // D-35 supersedes D-05's dynamic-IP premise: the address is retained across
+    // stop/start; it changes only if the resource is deleted/re-provisioned.
+    publicIPAllocationMethod: 'Static'
     publicIPAddressVersion: 'IPv4'
   }
 }
@@ -282,7 +286,9 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
 
 // ── Key Vault (D-15: RBAC, purge protection, 90-day soft delete) ────────────
 
-resource keyVault 'Microsoft.KeyVault/vaults@2024-04-01-preview' = {
+// GA API version (not a *-preview pin): the template is meant to be re-applied
+// for years; preview versions can be withdrawn by the RP.
+resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: kvName
   location: location
   tags: tags

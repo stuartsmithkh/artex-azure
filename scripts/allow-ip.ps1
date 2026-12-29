@@ -26,6 +26,13 @@
     this script runs with a different IP; key-only auth + fail2ban contain it in
     the meantime (D-04 known limitation).
 
+.SINGLE-OPERATOR ASSUMPTION
+    The sweep on every normal run deletes ANY 'tmp-ssh-*' rule whose source is not
+    the caller's current IP. That is safe for the intended single-operator model —
+    but if two operators ever use this repo at once, running it would cut the other
+    one's rule. If that ever becomes real, scope the sweep by rule description or
+    add an age threshold rather than running it blind.
+
 .PARAMETER Subscription
     Optional. Passed through to `az` as --subscription on every call.
 

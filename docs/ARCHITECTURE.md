@@ -28,8 +28,9 @@ checkouts or parent repositories are assumed.
   VM rebuilds.
 - **Idempotent everywhere.** Bicep re-applies are no-ops; scripts skip completed work; secrets
   are never regenerated once created.
-- **Local-first.** Every action works from a laptop with the `az` CLI. GitHub Actions is an
-  optional convenience layer, manual-dispatch only.
+- **Local-first.** Every action works from a laptop with the `az` CLI. The only GitHub
+  Actions workflow publishes the compiled portal template; there is deliberately **no CI
+  deployment path** (D-33).
 
 ## Azure resources
 
@@ -45,7 +46,7 @@ tags to them.
 | VM | `Standard_D4s_v5` (4 vCPU / 16 GB), Ubuntu 24.04 LTS gen2 (publisher `Canonical`, offer `ubuntu-24_04-lts`, sku `server`, version pinned to `24.04.202612220` in bicepparam — **D-32**; the `0001-com-ubuntu-server-noble` / `24_04-lts-gen2` pair assumed by D-12/D-25d does not exist in the Marketplace catalog), SSH key injected by the platform via osProfile (no password auth), **system-assigned managed identity**. Extension operations (`az vm run-command`) are an **image feature**, not a VM property — nothing to set (D-25d) |
 | OS disk | 128 GB `StandardSSD_LRS`, platform-managed at-rest encryption |
 | Data disk | 256 GB `Premium_LRS`, mounted `/srv/artex` by UUID in fstab, growable online |
-| Public IP | Dynamic, Standard SKU |
+| Public IP | Static, Standard SKU (Standard supports static only; retained across stop/start — D-35, superseding D-05's dynamic premise) |
 | NIC | single IP, no IP forwarding |
 | NSG | closed to the internet; one inbound exception: Azure platform fabric `168.63.129.0/24` (wire server / VM agent / run-command — D-21; mirrored by ufw on the host — D-26b); outbound allow-all (GHCR, github.com, LLM APIs incl. Foundry, apt, scan traffic, Key Vault + blob endpoints) |
 | Key Vault | Standard, RBAC authorization, purge protection, 90-day soft delete; secrets `artex-pg-password`, `artex-runner-token`, `artex-secret-key`, `artex-foundry-key`, `artex-foundry-endpoint`, `artex-foundry-model` (values written by `setup-secrets.ps1`, never by Bicep) |

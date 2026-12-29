@@ -1,6 +1,11 @@
 # ARTEX image digest pins (D-26a) — the ONLY source of digests on the VM.
 #
-# Format: one entry per line:  <image>:<tag><whitespace><digest>
+# Format: one entry per line:  <image>:<tag>  <digest>  [<commit-sha>]
+#   <digest>      required — the GHCR image digest (deploy.sh pulls by digest)
+#   <commit-sha>  optional — the ARTEX source commit the tag pointed at when the
+#                 digests were resolved. If present, deploy.sh verifies the
+#                 checkout matches it (a git tag is mutable; a digest pin alone
+#                 does not stop a force-pushed tag from changing the source).
 # Lines starting with '#' and blank lines are ignored.
 # Tags carry the leading 'v' (D-22, D-26g). postgres:16-alpine is already
 # digest-pinned upstream in docker-compose.ghcr.yml and needs no entry here.

@@ -870,3 +870,63 @@ endpoint gains AAD auth that a static client could use with a refresh loop. Eith
 **Applied to:** this entry is the record. `docs/SECURITY.md` (accepted-risk register) and
 `docs/ARCHITECTURE.md` (Foundry auth note) already describe the key path correctly and gain a
 pointer to D-34 rather than a rewrite.
+
+## D-35 — Public IP: Standard SKU is static-only; D-05's dynamic premise is superseded
+
+**Decision:** the VM's public IP is a **Standard SKU, Static** allocation
+(`publicIPAllocationMethod: 'Static'` in `infra/main.bicep`). This entry supersedes
+D-05's *dynamic* premise; D-05's other content (no Basic SKU, IP is a plain SSH
+destination) still stands.
+
+**Why:** found in the fresh-eyes review before any live deployment. Standard SKU
+public IPs support **static allocation only** — Basic SKU (the dynamic one) was
+retired on 2025-09-30 — so the template's `Standard` + `Dynamic` combination is
+rejected by ARM at deploy time. `az bicep build` does not catch it (it is a
+resource-provider validation, not a schema error), so the first `deploy-azure.ps1
+-Action apply` would have failed at PIP creation. The pricing table in
+`docs/COSTS.md` already assumed static ($3.65/mo), which the dynamic wording in
+D-05/ARCHITECTURE.md contradicted.
+
+**Consequences (recorded so nobody re-derives them):**
+
+- The address is **retained across stop/start** (`az vm deallocate` / `start`) —
+  better than D-05 assumed for operator ergonomics; `allow-ip.ps1` only ever
+  tracks the *operator's* IP anyway.
+- It still changes if the PIP resource itself is deleted (e.g. full `az group
+  delete` + re-provision) — the RUNBOOK's "re-query the VM IP after rebuild"
+  guidance stays valid for that case.
+- Cost is the documented $3.65/mo static-Standard line in COSTS.md; D-05's
+  "~$3–5/month saved" no longer applies and is not recoverable without Basic SKU,
+  which no longer exists.
+
+**Rejected:** (a) Basic SKU dynamic — retired by Azure; (b) no public IP at all
+(SSH via private connectivity) — out of scope, would need Bastion or a second
+path, both excluded by constraints; (c) leaving `Dynamic` and hoping ARM
+normalises it — ARM validates and fails; a deploy blocker is not a style choice.
+
+**Applied to:** `infra/main.bicep` (PIP resource), `docs/ARCHITECTURE.md` (Azure
+resources table), `docs/SECURITY.md` (accepted-risk register "Dynamic IPs" row).
+
+## D-36 — pins.txt gains an optional source-commit column; deploy.sh verifies it
+
+**Decision:** `scripts/pins.txt` entries may carry an **optional third column** — the
+ARTEX source commit SHA that `<image>:<tag>` pointed at when the digests were resolved.
+When present, `scripts/deploy.sh` verifies the checked-out source SHA matches it before
+updating `.env`, and refuses on mismatch.
+
+**Why:** found in the fresh-eyes review. `deploy.sh` digest-pins the *images* but only
+tags the *source* (`git fetch --tags` + checkout). A git tag is mutable: a force-pushed
+or moved upstream tag could ship different source than the pinned images were built
+from, silently breaking the "what you see is what you run" guarantee D-26 exists for.
+The source pin closes that gap. It is optional because this repo has not yet resolved
+SHAs for v0.7.2 — adding fabricated SHAs would be worse than the gap (an unverified pin
+that fails on first deploy). **Action item for the next release bump: resolve and record
+the source commit SHA for every pinned tag in the same change that updates the digests.**
+
+**Rejected:** (a) mandatory SHA column — would break existing deployments until SHAs are
+backfilled; (b) verify tag→commit against the GitHub API in `deploy.sh` — adds a
+network+API dependency to the VM deploy path for something the pins file can carry
+offline; (c) nothing — leaves the tag-mutability gap open.
+
+**Applied to:** `scripts/pins.txt` (format), `scripts/deploy.sh` (`sha_for` + post-checkout
+verification).
