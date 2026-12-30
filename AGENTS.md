@@ -142,8 +142,11 @@ only with an explicit flag for review.
 - **Idempotency is a requirement**, not a nice-to-have. Every script must be safe to
   re-run. Secrets are never regenerated once created.
 - **Deployment-affecting changes must be re-verified offline** before they are considered
-  done — see below. Nothing in this repository has been executed against a live Azure
-  subscription; treat the first real deployment as the integration test.
+  done — see below. The first real deployment against a live Azure subscription was run on
+  2026-12-30 and succeeded (17 resources, `provisioningState: Succeeded`); it surfaced five
+  template bugs that are fixed in the tree. Further deployment-affecting changes still get
+  the offline verification below, and any change to `infra/main.bicep` should be re-proven
+  with `what-if` before `apply`.
 
 ## Pinned decisions
 
