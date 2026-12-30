@@ -1,7 +1,7 @@
 # Estimated Azure Costs
 
 Approximate monthly cost of the **default configuration** in `infra/main.bicep` — `swedencentral`,
-`Standard_D4s_v5`, 128 GiB OS disk, 256 GiB data disk, Foundry `DataZoneStandard` capacity 50.
+`Standard_D4s_v5`, 128 GiB OS disk, 256 GiB data disk, Foundry `DataZoneStandard` capacity 550.
 
 > **These are estimates, not quotes.** Prices are US-dollar list prices for **Sweden Central**,
 > queried from the public Azure Retail Prices API on **2026-12-29**. They exclude taxes, support
@@ -14,10 +14,8 @@ Approximate monthly cost of the **default configuration** in `infra/main.bicep` 
 | | Monthly | Notes |
 |---|---|---|
 | **Fixed** (VM + disks + IP, running 24/7) | **≈ $204** | Billed while the VM is *running*; see cost control below |
-| **Foundry tokens** (variable) | **$2 – $120+** | Depends entirely on usage; can exceed the fixed cost |
+| **Foundry tokens** (variable) | per token | $0.12–$0.90 per 1M tokens depending on direction/context (table below); scales with usage, no idle charge |
 | **Storage + Key Vault** | **< $5** | A few GB of backups; Key Vault operations are negligible |
-| **Realistic total, light use** | **≈ $210 – $330** | |
-| **Worst case, sustained heavy agent use** | **≈ $1,500** | 50k TPM saturated around the clock — see the ceiling below |
 
 The single most important thing to understand: **the Foundry account has no fixed cost.** It is
 metered per token. The VM is what bills you while you sleep.
@@ -46,8 +44,8 @@ falls between tiers, so you pay for exactly the capacity you provision.
 
 ## Variable costs — Azure AI Foundry
 
-`DataZoneStandard` with `foundryCapacity: 50` is a **rate limit, not a reservation**. It caps
-throughput at ~50k tokens per minute (D-27); it does **not** bill you for idle capacity. You pay
+`DataZoneStandard` with `foundryCapacity: 550` is a **rate limit, not a reservation**. It caps
+throughput at ~550k tokens per minute (D-27 mechanism, D-41 default); it does **not** bill you for idle capacity. You pay
 per million tokens, and the price depends on context length and direction:
 
 | `gpt-6-luna`, Data Zone standard | Per 1M tokens |
@@ -62,20 +60,12 @@ Output tokens cost **5× input**, so an agent that generates long reports costs 
 than one that reads long prompts. Prompt caching (the `Cd Wr` meters) reduces input cost
 substantially when the same context is re-sent — which an autonomous agent does constantly.
 
-Illustrative months:
-
-| Usage pattern | Tokens | ≈ Cost |
-|---|---|---|
-| Light — poking at it | 10M in / 2M out | **$2.40** |
-| Moderate — regular task runs | 100M in / 20M out | **$24.00** |
-| Heavy — sustained agent work | 500M in / 100M out | **$120.00** |
-| **Hard ceiling** | 50k TPM saturated 24/7 (~2,190M tokens) | **$263 – $1,314** |
-
-The ceiling is worth internalising: **the TPM limit is not a spend ceiling.** A runaway agent
-looping against the model can hit it continuously. The realistic worst case is a few hundred
-dollars a month, but it is bounded by usage, not by configuration. See D-27(d) — capacity is a
-*rate* bound, and the mitigations against runaway spend are ARTEX's own task budgets plus the
-NSG closure, not the Azure quota.
+**Capacity is not a billing commitment.** `foundryCapacity` is a throughput limit, not a
+reservation: a higher capacity does not raise the fixed bill, and unused capacity is never
+charged. Foundry cost is purely token-metered, so your spend follows your task volume, not your
+capacity setting. If you want a budget figure for your expected usage, estimate tokens via the
+Azure pricing calculator or the token counts shown in the ARTEX UI rather than a ceiling here —
+the honest answer depends entirely on how much the agent runs.
 
 ## Negligible in practice
 

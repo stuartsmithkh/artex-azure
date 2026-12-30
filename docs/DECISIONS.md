@@ -1087,3 +1087,34 @@ differ between versions; scanning every rule is safer and costs nothing at this 
 **Applied to:** `scripts/allow-ip.ps1`, `docs/RUNBOOK.md` (§2.1), `docs/DECISIONS.md`
 (this entry), `AGENTS.md` (Current state, Read first, Pinned decisions), `README.md`
 and `CONTRIBUTING.md` (decision count).
+
+## D-41 — Foundry default capacity raised 50 → 550 (first-run evidence)
+
+**Context:** The first live deployment (2026-12-30) ran with the D-27 default of
+`foundryCapacity: 50` (50k TPM). The first pen-test task exhausted that quota within
+seconds of starting: a burst of `429 rate_limit_exceeded` responses ("Your requests to
+gpt-6-luna ... have exceeded token rate limit"), the engine's circuit breaker tripped on
+profile #1, intent retries were exhausted, and the task failed. The operator raised the
+live deployment's capacity to 550 in the Foundry portal; 429s stopped immediately and
+the task then progressed normally through goal decomposition and planning. Capacity is a
+*rate* limit (D-27c), not a reservation or spend ceiling (D-27d), so the raise changes
+no fixed cost — the Foundry account remains purely token-metered.
+
+**Decision:** The `foundryCapacity` default in `infra/main.bicep` becomes **550**
+(550k TPM), matching the capacity demonstrated to work on 2026-12-30, so a fresh
+deployment of this repo reproduces a working configuration out of the box instead of
+repeating the first failure. This supersedes only the **default value** recorded in
+D-27 ("50k TPM starting quota"); D-27's mechanism, rationale, and historical text —
+including its title — are unchanged. The parameter description records the evidence.
+
+**Rejected:** (a) keep the default at 50 and document the manual bump in the RUNBOOK —
+that makes every fresh deployment rediscover the failure the same way; (b) default higher
+(e.g. 1000+) — 550 is the demonstrated value, and anything above it is untested; the
+quota is per-subscription and raising it further is an operator choice; (c) treat capacity
+as a cost control — it is a rate limit with no fixed cost (D-27d), so lowering it would
+throttle, not save; `docs/COSTS.md` says so explicitly.
+
+**Applied to:** `infra/main.bicep` (`foundryCapacity` default + description),
+`docs/COSTS.md` (capacity references; Foundry section reframed to compute + per-token
+pricing with no projected totals), `docs/RUNBOOK.md` (§1.1 quota-headroom check),
+`AGENTS.md` / `README.md` / `CONTRIBUTING.md` (decision count), this entry.

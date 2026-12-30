@@ -45,7 +45,7 @@ param dataDiskSizeGb = 256
 // then set it here, e.g.  param imageVersion = '24.04.202701010'
 param imageVersion = '24.04.202612220'
 
-// ── Azure AI Foundry model deployment (D-20 mechanism, D-27 defaults) ───────
+// ── Azure AI Foundry model deployment (D-20 mechanism, D-27/D-41 defaults) ──
 // Model availability is region-dependent (D-27): confirm before the first apply
 // with  az cognitiveservices model list --location swedencentral --output table
 // and adjust these values if gpt-6-luna is not offered in the region.
@@ -57,4 +57,6 @@ param foundryModelName = 'gpt-6-luna'
 param foundryModelVersion = '2026-09-22'
 param foundryModelFormat = 'OpenAI'
 param foundrySku = 'DataZoneStandard'
-param foundryCapacity = 50
+// D-41: 550 (550k TPM) — the original 50 (50k TPM) was exhausted within
+// seconds of the first live task (2026-12-30); 550 is the demonstrated value.
+param foundryCapacity = 550

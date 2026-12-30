@@ -17,7 +17,7 @@ Resource names assume prefix `artex` and the `resourceSuffix` from your `main.bi
 #    infra/main.bicepparam if not:
 az cognitiveservices model list --location swedencentral -o table
 
-# 0b. Check quota headroom for DataZoneStandard (capacity 50 = 50k TPM):
+# 0b. Check quota headroom for DataZoneStandard (capacity 550 = 550k TPM, D-41):
 az cognitiveservices usage list --location swedencentral -o table
 
 # 0c. Set a unique resource suffix (D-28) BEFORE reviewing/applying: the storage, Key
@@ -440,7 +440,7 @@ retained secrets.
 | Rules vanished after a reboot | The `artex-imds-isolation` systemd unit should have re-applied them; check `journalctl -u artex-imds-isolation`. If the unit is gone, the VM was mutated outside Bicep — re-provision or reinstall the unit manually |
 | Backup fails | `cat /srv/artex/backups/backup.failed`; MI role assignment intact (`az role assignment list --scope <storage-scope>`); `az storage blob list ... --auth-mode login` works from the VM; disk space in staging. Note: blob **deletion** is lifecycle-policy-only — the MI role has no delete, so "permission denied" on delete attempts is expected, not a bug |
 | Restore: secrets don't decrypt | Wrong/missing `keys/` tar — the dump without `keys/secret.key` is unrecoverable for encrypted fields |
-| LLM calls fail / model errors | `.env` has the four Foundry vars? (`sudo grep ARTEX_LLM /srv/artex/.env` + `OPENAI_API_KEY`); **401s specifically → stale `artex-foundry-key` after a key renewal — rotate per §2.6 step 4**; **429s → TPM rate limit hit (`foundryCapacity` 50 = 50k TPM, D-27) — raise the parameter or reduce ARTEX concurrency; 400s on agent prompts → content-filter policy (`raiPolicyName`) rejecting the prompt**; KV secrets exist (`az keyvault secret list --vault-name <kv>`); Foundry deployment exists and the model is available in the region (`az cognitiveservices account deployment list -g artex-rg --account-name <foundry>`); check panel logs for 4xx/5xx from the endpoint |
+| LLM calls fail / model errors | `.env` has the four Foundry vars? (`sudo grep ARTEX_LLM /srv/artex/.env` + `OPENAI_API_KEY`); **401s specifically → stale `artex-foundry-key` after a key renewal — rotate per §2.6 step 4**; **429s → TPM rate limit hit (`foundryCapacity` 550 = 550k TPM, D-41) — raise the parameter or reduce ARTEX concurrency; 400s on agent prompts → content-filter policy (`raiPolicyName`) rejecting the prompt**; KV secrets exist (`az keyvault secret list --vault-name <kv>`); Foundry deployment exists and the model is available in the region (`az cognitiveservices account deployment list -g artex-rg --account-name <foundry>`); check panel logs for 4xx/5xx from the endpoint |
 | NSG rule left open | `pwsh scripts/allow-ip.ps1 -Remove`; list with `az network nsg rule list -g artex-rg --nsg-name artex-nsg -o table` (rules named `tmp-ssh-*`) |
 | App logs | `docker compose -f ... logs -f artex runner postgres`; host: `journalctl -u cloud-final` for bootstrap issues |
 

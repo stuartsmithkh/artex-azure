@@ -32,7 +32,7 @@ The app runs under **Docker Compose**, pulls its secrets from Key Vault through 
 - **Least privilege, actually enforced.** The VM's identity gets a custom *Storage Backup Writer* role with **no delete permission**, scoped to the backup container — and *Key Vault Secrets User* scoped **per secret**, not per vault.
 - **No secrets in the repo, ever.** Application secrets are generated once into Key Vault and never regenerated. Your SSH key is a required Bicep parameter with **no default** and is never committed.
 - **Local-first, no CI deployment.** Provision, update, back up, and restore entirely from your laptop with `az` and `pwsh`. There is deliberately **no deployment workflow** — the CLI and the portal button run the same template, so CI would be a third path to the same place, at the cost of a standing Azure credential (D-33).
-- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 40 decisions, D-01 … D-40.
+- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 41 decisions, D-01 … D-41.
 
 ## At a glance
 
@@ -44,7 +44,7 @@ The app runs under **Docker Compose**, pulls its secrets from Key Vault through 
 | **Region** | `swedencentral` (Sweden Central) by default |
 | **VM** | `Standard_D4s_v5` — 4 vCPU / 16 GB, 128 GB OS + 256 GB data disk |
 | **OS** | Ubuntu 24.04 LTS (Noble), gen2 |
-| **LLM backend** | Azure AI Foundry — GPT-6 Luna, EU data zone (`DataZoneStandard`), 50k TPM |
+| **LLM backend** | Azure AI Foundry — GPT-6 Luna, EU data zone (`DataZoneStandard`), 550k TPM |
 | **Secrets** | Azure Key Vault, read via system-assigned managed identity |
 | **Backups** | Nightly `pg_dump` + `keys/` + `data/` to blob, 14-day lifecycle |
 | **Estimated cost** | ≈ $204/month fixed + LLM usage — see [COSTS.md](docs/COSTS.md) |
@@ -131,7 +131,7 @@ The OS image (Ubuntu 24.04 LTS gen2) and the admin username (`artex`) are intent
 **Before you click:**
 
 - Rights to create resource groups, VMs, Key Vault, storage, and an AI Foundry account — **plus role-assignment rights**. The template assigns a custom *Storage Backup Writer* role, and **Contributor alone is not enough**.
-- Quota for `Standard_D4s_v5` and Foundry `DataZoneStandard` capacity 50 in your chosen region.
+- Quota for `Standard_D4s_v5` and Foundry `DataZoneStandard` capacity 550 in your chosen region.
 - **If you change `location`, check the model first.** Model availability is region-dependent
   (D-27), and the default `foundryModelName` (`gpt-6-luna`) is not offered everywhere. A model
   that does not exist in your region fails the deployment **at the Foundry step — after the VM
@@ -180,7 +180,7 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-40) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-41) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 | [docs/COSTS.md](docs/COSTS.md) | Estimated Azure cost of the default configuration, and how to control it |

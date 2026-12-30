@@ -51,7 +51,7 @@ tags to them.
 | NSG | closed to the internet; one inbound exception: Azure platform fabric `168.63.129.0/24` (wire server / VM agent / run-command — D-21; mirrored by ufw on the host — D-26b); outbound allow-all (GHCR, github.com, LLM APIs incl. Foundry, apt, scan traffic, Key Vault + blob endpoints) |
 | Key Vault | Standard, RBAC authorization, purge protection, 90-day soft delete; secrets `artex-pg-password`, `artex-runner-token`, `artex-secret-key`, `artex-foundry-key`, `artex-foundry-endpoint`, `artex-foundry-model` (values written by `setup-secrets.ps1`, never by Bicep) |
 | Storage account | Standard_LRS, `allowBlobPublicAccess: false`, `minimumTlsVersion: TLS1_2`, `allowSharedKeyAccess: false` (forces managed-identity access — shared keys cannot exist), blob container `artex-backups`, lifecycle policy expires blobs after 14 days |
-| **Azure AI Foundry** | `Microsoft.CognitiveServices/accounts` (kind `AIServices`, account SKU `S0` — the only SKU this account type offers) + project `artex` + model deployment named after the model (default `gpt-6-luna` @ `2026-09-22`, format `OpenAI`, `DataZoneStandard` — EU data zone processing, capacity `50` = 50k TPM). Model availability and quota are region-dependent — verify before apply (D-20, D-27) |
+| **Azure AI Foundry** | `Microsoft.CognitiveServices/accounts` (kind `AIServices`, account SKU `S0` — the only SKU this account type offers) + project `artex` + model deployment named after the model (default `gpt-6-luna` @ `2026-09-22`, format `OpenAI`, `DataZoneStandard` — EU data zone processing, capacity `550` = 550k TPM per D-41; the original `50` was exhausted within seconds of the first live task). Model availability and quota are region-dependent — verify before apply (D-20, D-27, D-41) |
 | Role assignments | VM MI → custom *Storage Backup Writer* role (upload/read/list blobs, **no delete**) scoped to the **backup container** (declared in Bicep); VM MI → *Key Vault Secrets User* scoped **per secret** (the six values above; declared in `setup-secrets.ps1`, because a secret-scoped assignment cannot resolve before the secret exists — D-31). The custom role **definition** is subscription-scoped and is created idempotently by `deploy-azure.ps1` (D-31) |
 
 ## VM data disk layout
@@ -235,8 +235,8 @@ ARTEX panel/runner ──HTTPS──▶ https://<foundry-account>.services.ai.az
   more secure at rest, manual per environment; documented as a later hardening option.
 - **Model choice is a parameter** (`foundryModelName` / `foundryModelVersion` /
   `foundryModelFormat` / `foundrySku` / `foundryCapacity` in `main.bicepparam`; default
-  `gpt-6-luna` @ `2026-09-22`, format `OpenAI`, `DataZoneStandard`, capacity `50` = 50k TPM
-  — D-27). Availability and quota are region-dependent — verify with
+  `gpt-6-luna` @ `2026-09-22`, format `OpenAI`, `DataZoneStandard`, capacity `550` = 550k TPM
+  — D-27 mechanism, D-41 default). Availability and quota are region-dependent — verify with
   `az cognitiveservices model list --location <region> -o table` and
   `az cognitiveservices usage list --location <region> -o table` before apply.
 - **Data flow:** prompts and target-derived data go to the Azure-managed Foundry endpoint;

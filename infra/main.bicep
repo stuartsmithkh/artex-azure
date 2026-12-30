@@ -61,8 +61,8 @@ param foundryModelName string = 'gpt-6-luna'
 param foundryModelVersion string = '2026-09-22'
 param foundryModelFormat string = 'OpenAI'
 param foundrySku string = 'DataZoneStandard'
-@description('Deployment capacity = TPM rate limit (D-27c: 50 = 50k TPM).')
-param foundryCapacity int = 50
+@description('Deployment capacity = TPM rate limit (D-27c: N = N x 1k TPM). Default 550 (550k TPM) per D-41; the original 50 (50k TPM) was exhausted within seconds of the first live task.')
+param foundryCapacity int = 550
 
 @description('VM admin username (SSH user). CONSTRAINT: this default must stay "artex", because infra/cloud-init.yml hardcodes it (AllowUsers, the sudoers drop-in, /srv/artex ownership) and every VM-side script assumes it, because cloud-init is embedded verbatim and cannot be templated. Changing this value requires editing cloud-init.yml and scripts/ to match.')
 param adminUsername string = 'artex'
