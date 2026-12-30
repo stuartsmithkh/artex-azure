@@ -31,7 +31,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Lint infra/main.bicep
-        run: bicep lint infra/main.bicep
+        run: |
+          # Pin Bicep (same version as publish-template.yml) so lint results
+          # are reproducible across runner-image updates (D-39).
+          az bicep install --version v0.49.2
+          az bicep lint --file infra/main.bicep
 
   powershell-lint:
     name: PowerShell lint (PSScriptAnalyzer)

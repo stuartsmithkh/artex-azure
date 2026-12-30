@@ -38,6 +38,9 @@ jobs:
 
       - name: Compile Bicep to ARM JSON
         run: |
+          # Pin Bicep so the release asset's compiler stamp and templateHash are
+          # reproducible across runner-image updates (D-30).
+          az bicep install --version v0.49.2
           az bicep build --file infra/main.bicep --outfile main.json
           # Fail loudly on anything that is not a well-formed ARM template.
           python3 - <<'PY'

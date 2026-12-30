@@ -97,8 +97,11 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   be streamed to the Linux VM.
 - **`.github/workflows/publish-template.yml`** — the CI path for the portal button (D-30):
   on push to `main` touching `infra/main.bicep` **or** `infra/cloud-init.yml`, plus manual
-  dispatch, it runs `az bicep build` and publishes the result as the rolling `template`
-  release asset. No Azure login, no OIDC, no repo secrets — only `contents: write`.
+  dispatch, it pins Bicep to **v0.49.2** (`az bicep install --version v0.49.2` — the
+  `v` prefix is required; without it the install 404s — so the asset's compiler stamp and
+  templateHash are reproducible), runs `az bicep build`, and publishes
+  the result as the rolling `template` release asset. No Azure login, no OIDC, no repo
+  secrets — only `contents: write`.
   **This is the only workflow with write access, and that is final** (**D-33**, not
   "deferred"). There is deliberately **no deployment CI**: no `infra.yml`, no `deploy.yml`,
   no `scripts/setup-github.ps1`, no Entra app, no OIDC federated credential, no Azure repo
@@ -106,8 +109,9 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   convenience was declined as a standing credential surface for a single-VM repo. Deployment
   is the CLI (`deploy-azure.ps1`) or the portal button. D-23's approval gate has no
   remaining subject. `docs/RUNBOOK.md` §1.5 records this.
-- **`.github/workflows/lint.yml`** — lint-only CI (D-39): `bicep lint` on `main.bicep`
-  plus PSScriptAnalyzer on `scripts/` (fails on **Error** severity only — the Warning
+- **`.github/workflows/lint.yml`** — lint-only CI (D-39): `az bicep lint` on `main.bicep`
+  (Bicep pinned to **v0.49.2**, same pin as publish-template.yml) plus PSScriptAnalyzer on
+  `scripts/` (fails on **Error** severity only — the Warning
   findings are deliberate, reviewed choices). `contents: read`, no Azure login. **Not a
   deploy workflow; D-33 is unaffected.**
 - **`SECURITY.md`** (repo root) — the vulnerability-disclosure policy (D-39). Distinct from
