@@ -7,6 +7,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Infra: Azure Bicep](https://img.shields.io/badge/infra-Azure%20Bicep-0078D4?logo=microsoftazure&logoColor=white)](infra/main.bicep)
 [![ARTEX v0.7.2](https://img.shields.io/badge/ARTEX-v0.7.2-6f42c1)](https://github.com/BaaRai/ARTEX/releases)
+[![lint](https://github.com/stuartsmithkh/artex-azure/actions/workflows/lint.yml/badge.svg)](https://github.com/stuartsmithkh/artex-azure/actions/workflows/lint.yml)
+[![publish-template](https://github.com/stuartsmithkh/artex-azure/actions/workflows/publish-template.yml/badge.svg)](https://github.com/stuartsmithkh/artex-azure/actions/workflows/publish-template.yml)
 [![Stars](https://img.shields.io/github/stars/stuartsmithkh/artex-azure?style=social)](https://github.com/stuartsmithkh/artex-azure/stargazers)
 
 | Azure Portal — the *Deploy to Azure* template form | ARTEX — the running dashboard |
