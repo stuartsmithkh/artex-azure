@@ -28,7 +28,7 @@ jobs:
     name: Bicep lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Lint infra/main.bicep
         run: |
@@ -41,7 +41,7 @@ jobs:
     name: PowerShell lint (PSScriptAnalyzer)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Lint scripts/*.ps1
         shell: pwsh
