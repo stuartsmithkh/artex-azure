@@ -1,0 +1,53 @@
+# Static analysis only — no Azure login, no OIDC, no repository secrets,
+# no subscription access, and `contents: read` (D-39). This is deliberately
+# NOT a deploy workflow: D-33 (no deployment CI) is unaffected.
+#
+# Severity policy (D-39): the PowerShell job fails on Error-severity findings
+# only. The scripts intentionally use Write-Host for operator output, omit
+# BOMs (.gitattributes forces LF for *.sh and pins.txt), and define plain
+# functions without ShouldProcess — these are reviewed, deliberate choices,
+# not defects.
+
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bicep-lint:
+    name: Bicep lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint infra/main.bicep
+        run: bicep lint infra/main.bicep
+
+  powershell-lint:
+    name: PowerShell lint (PSScriptAnalyzer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint scripts/*.ps1
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          }
+          $findings = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error
+          if ($findings) {
+            $findings | Format-Table -AutoSize | Out-String | Write-Host
+            exit 1
+          }
+          'PSScriptAnalyzer: no Error-severity findings.'

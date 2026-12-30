@@ -994,3 +994,48 @@ values; (b) regenerate a fresh secret key instead of re-encoding — violates th
 **Applied to:** `scripts/setup-secrets.ps1` (`New-RandomHexSecret`, per-name selection in
 the app-secrets loop), `docs/SECURITY.md` (secret-generation bullet), live KV value
 (`artex-kv-env/artex-secret-key`, re-encoded 2026-12-30).
+
+## D-39 — Open-source readiness: disclosure policy, CONTRIBUTING, and a lint-only CI workflow
+
+**Decision:** Three additions prepare the repository for going public (owner-approved,
+2026-12-30):
+
+1. A root **`SECURITY.md`** — the vulnerability-disclosure policy (private vulnerability
+   reporting; no published email). It is deliberately separate from `docs/SECURITY.md`,
+   which remains the hardening contract for the deployed system.
+2. A root **`CONTRIBUTING.md`** — read order, hard rules, the offline verification suite.
+3. **`.github/workflows/lint.yml`** — a **lint-only** CI workflow: `bicep lint` on
+   `infra/main.bicep` plus PSScriptAnalyzer on `scripts/`. `permissions: contents: read`,
+   no Azure login, no OIDC, no secrets. **This is not a deploy workflow; D-33 is
+   unaffected** — but it supersedes the AGENTS.md statement that `publish-template.yml` is
+   the *only* workflow in the repo.
+
+The PowerShell job fails on **Error-severity findings only**.
+
+**Why:** the repo is preparing for open-source release, and public repos are expected to
+have a disclosure path, contribution guidance, and at least minimal CI. A lint workflow
+has no credentials and no write scope, so it adds no credential surface — the concern that
+killed deploy CI under D-33 does not apply. Error-only severity because at the time of
+writing `scripts/*.ps1` carry **0 Error and 44 Warning** findings from PSScriptAnalyzer,
+and every Warning is a deliberate, reviewed choice: `Write-Host` for operator-facing
+coloured output, no BOM (`.gitattributes` forces LF), plain functions without
+`ShouldProcess`, and plural function nouns. Failing on Warning would force a rewrite of
+reviewed code for no security or correctness gain. Root-level `SECURITY.md` because GitHub
+only auto-detects it there (Security tab → private vulnerability reporting); no personal
+email is published anywhere, consistent with the 2026-12-30 PII audit that removed the
+only leak (a personal Gmail in commit metadata).
+
+**Rejected:** (a) failing CI on Warning severity — rewrites deliberate patterns (above);
+(b) a PSScriptAnalyzer settings file suppressing individual rules by name — more moving
+parts and more drift than one severity policy, and it would hide future Warnings that
+might matter; (c) putting the disclosure policy inside `docs/SECURITY.md` — GitHub does not
+auto-detect it there, and that file is the hardening contract; (d) extending CI to the full
+offline verification suite (`bash -n`, YAML parse, `az bicep build`) — deferred: the Bicep
+build is already exercised by `publish-template.yml`, and the local suite remains the
+definition of done until there is demand for it in CI; (e) linting `main.bicepparam` — it
+requires `sshPublicKey` by design (D-06), so it cannot lint standalone.
+
+**Applied to:** `SECURITY.md` (new), `CONTRIBUTING.md` (new),
+`.github/workflows/lint.yml` (new), `AGENTS.md` (Current state, Read first, Pinned
+decisions, Verification), `README.md` (decision count, Documentation table, Contributing
+section).

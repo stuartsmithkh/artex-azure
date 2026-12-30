@@ -99,13 +99,21 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   on push to `main` touching `infra/main.bicep` **or** `infra/cloud-init.yml`, plus manual
   dispatch, it runs `az bicep build` and publishes the result as the rolling `template`
   release asset. No Azure login, no OIDC, no repo secrets — only `contents: write`.
-  **This is the ONLY workflow in the repo, and that is final** (**D-33**, not "deferred").
-  There is deliberately **no deployment CI**: no `infra.yml`, no `deploy.yml`, no
-  `scripts/setup-github.ps1`, no Entra app, no OIDC federated credential, no Azure repo
+  **This is the only workflow with write access, and that is final** (**D-33**, not
+  "deferred"). There is deliberately **no deployment CI**: no `infra.yml`, no `deploy.yml`,
+  no `scripts/setup-github.ps1`, no Entra app, no OIDC federated credential, no Azure repo
   secrets. D-10 anticipated "the local path must be proven first"; it now is, and the CI
   convenience was declined as a standing credential surface for a single-VM repo. Deployment
   is the CLI (`deploy-azure.ps1`) or the portal button. D-23's approval gate has no
   remaining subject. `docs/RUNBOOK.md` §1.5 records this.
+- **`.github/workflows/lint.yml`** — lint-only CI (D-39): `bicep lint` on `main.bicep`
+  plus PSScriptAnalyzer on `scripts/` (fails on **Error** severity only — the Warning
+  findings are deliberate, reviewed choices). `contents: read`, no Azure login. **Not a
+  deploy workflow; D-33 is unaffected.**
+- **`SECURITY.md`** (repo root) — the vulnerability-disclosure policy (D-39). Distinct from
+  `docs/SECURITY.md`, which is the hardening contract for the deployed system.
+- **`CONTRIBUTING.md`** (repo root) — read order, hard rules, and the offline verification
+  suite for contributors (D-39).
 - **Never add a deploy workflow** without a new D-entry superseding D-33 and owner approval.
 
 ## Read first
@@ -115,7 +123,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-38** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-39** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -154,19 +162,22 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-38**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-39, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-39**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-40, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 
 ## Verification
 
 Run these after every change; they define "done" for a change to this repository. All are
-offline — none of them touch an Azure subscription.
+offline — none of them touch an Azure subscription. CI mirrors the Bicep-lint and
+PSScriptAnalyzer checks (`.github/workflows/lint.yml`, D-39); PSScriptAnalyzer fails on
+**Error** severity only.
 
 ```bash
-# Bicep compiles, and the params file compiles against it once a key is supplied
+# Bicep compiles and lints cleanly, and the params file compiles against it once a key is supplied
 az bicep build --file infra/main.bicep --outfile /tmp/main.json
+bicep lint infra/main.bicep
 ```
 
 ```powershell
