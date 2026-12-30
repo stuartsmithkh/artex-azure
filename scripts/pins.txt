@@ -19,8 +19,10 @@
 #   2. Update the four entries below and the -Tag default / .env ARTEX_IMAGE_TAG.
 #   3. Commit this file, then deploy with the new tag (RUNBOOK section 2.2).
 # Digests below verified 2026-06 against GHCR with docker buildx v0.36.0.
+# Source commit SHAs resolved 2026-12-30 via the GitHub API (peeled annotated-tag
+# commit for v0.7.2; cross-checked against the live VM checkout).
 
-ghcr.io/baarai/artex:v0.7.2 sha256:0ce5e399e215a98cc071cca93f26eeb44fbcf2636aad65e6566e7b35770e3dae
-ghcr.io/baarai/artex-runner:v0.7.2 sha256:8817f93d55d30b6e2d87da41e1e45be9d0063896c19af8e9676e1f4afaa60cee
-ghcr.io/baarai/artex-worker:v0.7.2 sha256:a245e0c91c412c9bfdd0f19052f7f6a212775a9ab752344a97e852eaf0dd78b8
-ghcr.io/baarai/artex-egress-proxy:v0.7.2 sha256:dfbdeed180e0cbf67d42f95c02927eb2efbb1a1ceccc83e1826301bdb1393540
+ghcr.io/baarai/artex:v0.7.2 sha256:0ce5e399e215a98cc071cca93f26eeb44fbcf2636aad65e6566e7b35770e3dae 1418228fc374b9df6bcb2fa1dded695571bf7ceb
+ghcr.io/baarai/artex-runner:v0.7.2 sha256:8817f93d55d30b6e2d87da41e1e45be9d0063896c19af8e9676e1f4afaa60cee 1418228fc374b9df6bcb2fa1dded695571bf7ceb
+ghcr.io/baarai/artex-worker:v0.7.2 sha256:a245e0c91c412c9bfdd0f19052f7f6a212775a9ab752344a97e852eaf0dd78b8 1418228fc374b9df6bcb2fa1dded695571bf7ceb
+ghcr.io/baarai/artex-egress-proxy:v0.7.2 sha256:dfbdeed180e0cbf67d42f95c02927eb2efbb1a1ceccc83e1826301bdb1393540 1418228fc374b9df6bcb2fa1dded695571bf7ceb

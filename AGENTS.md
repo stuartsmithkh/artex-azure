@@ -88,7 +88,8 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   Failure writes `backups/backup.failed` and keeps staging. **No blob deletion** (D-16).
   The `artex-db/` prefix must stay in step with the lifecycle policy's `prefixMatch`.
 - **`pins.txt`** — the four `ghcr.io/baarai/*` **v0.7.2** image digests, the only source
-  of digests on the VM (D-26a).
+  of digests on the VM (D-26a), plus the resolved source commit SHA in the optional third
+  column (D-36, backfilled 2026-12-30 — `deploy.sh` now verifies the checkout against it).
 
 ### Other
 
