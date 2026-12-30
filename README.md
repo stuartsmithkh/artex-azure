@@ -9,10 +9,7 @@
 [![ARTEX v0.7.2](https://img.shields.io/badge/ARTEX-v0.7.2-6f42c1)](https://github.com/BaaRai/ARTEX/releases)
 [![Stars](https://img.shields.io/github/stars/stuartsmithkh/artex-azure?style=social)](https://github.com/stuartsmithkh/artex-azure/stargazers)
 
-<!-- SCREENSHOT PLACEHOLDER — do not publish yet. The ARTEX dashboard screenshot goes here.
-     Once the image is received: save it as docs/assets/artex-dashboard.png and replace this
-     comment with a real reference, e.g.
-     ![ARTEX autonomous penetration-testing dashboard](docs/assets/artex-dashboard.png) -->
+![ARTEX autonomous penetration-testing dashboard](docs/assets/artex-dashboard.png)
 
 Prefer a terminal? **[Five commands from your laptop](#quick-start)** — no portal, no browser.
 
