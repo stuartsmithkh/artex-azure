@@ -11,10 +11,14 @@
 
       * Resolves the caller's current public IPv4 address.
       * Creates an inbound NSG rule 'tmp-ssh-<ip>' allowing TCP/22 from
-        '<ip>/32' (the source is ALWAYS a /32 — D-19d).
+        '<ip>/32' (the source is ALWAYS a /32 — D-19d) at the lowest free NSG
+        priority >= 300 (D-40: priorities are scanned at create time, never
+        assumed; refreshing a rule for a source that already has one keeps that
+        priority).
       * With -Remove, deletes the rule for the caller's current IP.
-      * On every normal run, sweeps stale 'tmp-ssh-*' rules whose source is no
-        longer the caller's IP (so an IP change self-heals on the next run).
+      * On every AUTO-DETECT run, sweeps stale 'tmp-ssh-*' rules whose source is
+        no longer the caller's IP (so an IP change self-heals on the next run).
+        The sweep is skipped when -IpAddress is given.
       * Prints the full list of currently open 'tmp-ssh-*' rules at the end of
         EVERY run, so leftovers are always visible (D-19d).
 
@@ -26,12 +30,14 @@
     this script runs with a different IP; key-only auth + fail2ban contain it in
     the meantime (D-04 known limitation).
 
-.SINGLE-OPERATOR ASSUMPTION
-    The sweep on every normal run deletes ANY 'tmp-ssh-*' rule whose source is not
-    the caller's current IP. That is safe for the intended single-operator model —
-    but if two operators ever use this repo at once, running it would cut the other
-    one's rule. If that ever becomes real, scope the sweep by rule description or
-    add an age threshold rather than running it blind.
+.MULTI-OPERATOR NOTE
+    The sweep on every AUTO-DETECT run deletes ANY 'tmp-ssh-*' rule whose source is
+    not the caller's current IP — including rules opened for other operators. With
+    more than one operator, open and close access with -IpAddress (it skips the
+    sweep); auto-detect remains the single-operator path. NSG priorities are
+    scanned, never assumed (D-40), so several tmp-ssh rules coexist without
+    collision. Remember the NSG rule and the authorized_keys entry are separate
+    grants — revoke both to revoke fully.
 
 .PARAMETER Subscription
     Optional. Passed through to `az` as --subscription on every call.
@@ -132,11 +138,12 @@ if ([string]::IsNullOrWhiteSpace($prefix)) { throw "Could not read 'prefix' from
 if ([string]::IsNullOrWhiteSpace($ResourceGroup)) { $ResourceGroup = "$prefix-rg" }
 $nsgName = "$prefix-nsg"   # matches var nsgName in infra/main.bicep
 
-# The single priority used for temporary SSH rules. The NSG ships with only the
-# fabric exception at priority 100 (D-04/D-21), so 300 is free; the sweep below
-# guarantees at most one tmp-ssh rule exists when we create it, so there is no
-# priority collision.
-$TmpSshPriority = 300
+# Priority bounds for temporary SSH rules (D-40). The NSG ships with only the
+# fabric exception at priority 100 (D-04/D-21), so 300 is normally free — but it
+# is no longer ASSUMED to be: the actual priorities in the NSG are scanned at
+# create time, and a rule that already exists for this source keeps its priority.
+$TmpSshPriorityBase = 300
+$TmpSshPriorityMax  = 4096
 
 Write-Step 'Target'
 Write-Ok "Resource group : $ResourceGroup"
@@ -166,11 +173,27 @@ function Get-PublicIPv4 {
     throw "Could not resolve the caller's public IPv4 address. $lastError. Check your internet connection, or run from a network that can reach an IP-echo service."
 }
 
-# All current 'tmp-ssh-*' inbound rules in the NSG, normalised to a flat shape
-# { name, source[], destination[], priority, description }. 'az network nsg rule
-# list' nests the rule fields under 'properties' (standard ARM output); we read
-# them defensively so the script also works if a future az version flattens them.
-function Get-TmpSshRules {
+# Merge the plural and singular forms of an ARM list-or-scalar field. Every
+# access is guarded with PSObject.Properties so Set-StrictMode never sees a
+# missing property: ARM stores a single value in the SINGULAR field
+# (sourceAddressPrefix, destinationPortRange) and leaves the plural array empty
+# (verified against the live NSG, 2026-12-30), and az versions differ in whether
+# they nest the fields under 'properties' (D-40).
+function Get-FieldValues {
+    param(
+        [Parameter(Mandatory)] $Rule,
+        [Parameter(Mandatory)][string] $Plural,
+        [Parameter(Mandatory)][string] $Singular
+    )
+    $values = @()
+    if ($Rule.PSObject.Properties[$Plural]) { $values = @($Rule.$Plural | Where-Object { $_ }) }
+    if ($Rule.PSObject.Properties[$Singular] -and $Rule.$Singular) { $values = @($values) + @($Rule.$Singular) }
+    return @($values)
+}
+
+# All rules in the NSG (any direction/access), normalised to a flat shape
+# { name, source[], destination[], priority, description }.
+function Get-NsgRules {
     $azArgs = @('network', 'nsg', 'rule', 'list',
                 '--resource-group', $ResourceGroup, '--nsg-name', $nsgName,
                 '--only-show-errors', '-o', 'json')
@@ -180,18 +203,26 @@ function Get-TmpSshRules {
     $raw = @()
     if ($json) { $raw = @(($json -join "`n") | ConvertFrom-Json) }
     $rules = foreach ($r in $raw) {
-        if ($r.name -notlike 'tmp-ssh-*') { continue }
         $p = $r
         if ($r.PSObject.Properties['properties']) { $p = $r.properties }
         [pscustomobject]@{
             name        = $r.name
-            source      = @($p.sourceAddressPrefixes)
-            destination = @($p.destinationPortRanges)
-            priority    = $p.priority
-            description = $p.description
+            source      = Get-FieldValues -Rule $p -Plural 'sourceAddressPrefixes' -Singular 'sourceAddressPrefix'
+            destination = Get-FieldValues -Rule $p -Plural 'destinationPortRanges' -Singular 'destinationPortRange'
+            # Guarded because ARM OMITS optional properties (not null-valued) —
+            # e.g. the fabric exception rule has no 'description' property at
+            # all, which Set-StrictMode -Version Latest turns into a throwing
+            # property access (D-40).
+            priority    = $(if ($p.PSObject.Properties['priority']) { $p.priority } else { $null })
+            description = $(if ($p.PSObject.Properties['description']) { $p.description } else { $null })
         }
     }
     return @($rules)
+}
+
+# The 'tmp-ssh-*' subset of the NSG rules (what the sweep and the listing show).
+function Get-TmpSshRules {
+    return @(Get-NsgRules | Where-Object { $_.name -like 'tmp-ssh-*' })
 }
 
 # Delete one NSG rule by name (best effort; a missing rule is not an error).
@@ -264,13 +295,13 @@ if ($Remove) {
     return
 }
 
-# --- Normal run: sweep stale rules, then (re)create the rule for this IP. ---
-# Sweep first so at most one tmp-ssh rule remains when we create ours — that is
-# what keeps the fixed priority collision-free (D-04 lazy expiry).
-#
-# The sweep ONLY runs on the auto-detect path. When -IpAddress is given the
-# operator is managing one specific source, and sweeping would delete rules
-# opened for other sources (including the caller's own). Skip it there.
+# --- Normal run: sweep stale rules (auto-detect only), then (re)create ours. ---
+# The sweep implements D-04's lazy expiry: it deletes tmp-ssh-* rules whose
+# source is no longer the caller's IP. It is NOT what keeps priorities unique —
+# that is the priority scan at create time (D-40) — so the sweep only runs on
+# the auto-detect path; when -IpAddress is given the operator is managing one
+# specific source, and sweeping would delete rules opened for other sources
+# (including the caller's own). Skip it there.
 if ($explicitIp) {
     Write-Step 'Explicit -IpAddress given — skipping stale-rule sweep (other rules are left untouched)'
 } else {
@@ -286,22 +317,52 @@ if ($explicitIp) {
     if ($swept -eq 0) { Write-Ok 'No stale rules to sweep.' }
 }
 
-Write-Step "Opening SSH for $ip (TCP/22, priority $TmpSshPriority)"
+# Priority (D-40): a refresh keeps the existing rule's priority; a new rule gets
+# the lowest free priority >= the base. The scan covers EVERY rule in the NSG,
+# not just tmp-ssh-* — Azure requires unique priorities and a conservative scan
+# scope costs nothing.
+$existing = @(Get-TmpSshRules | Where-Object { $_.name -eq $ruleName })
+if ($existing.Count -gt 0 -and $existing[0].priority) {
+    $priority = [int]$existing[0].priority
+    Write-Step "Rule '$ruleName' already exists — refreshing it at priority $priority"
+} else {
+    $used = @(Get-NsgRules | ForEach-Object { [int]$_.priority })
+    $priority = $TmpSshPriorityBase
+    while ($used -contains $priority) {
+        $priority++
+        if ($priority -gt $TmpSshPriorityMax) {
+            throw "No free NSG priority between $TmpSshPriorityBase and $($TmpSshPriorityMax) in NSG '$nsgName'."
+        }
+    }
+    Write-Step "Selected free priority $priority (base $TmpSshPriorityBase; in use: $($used -join ', '))"
+}
+
+Write-Step "Opening SSH for $ip (TCP/22, priority $priority)"
 # NSG security rules support no tags, so the creation time (D-04's "tag") is
 # recorded in the rule's --description field; the listing below shows it.
 $createdUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
 $desc = "allow-ip.ps1 created $createdUtc"
 $azArgs = @('network', 'nsg', 'rule', 'create',
             '--resource-group', $ResourceGroup, '--nsg-name', $nsgName,
-            '--name', $ruleName, '--priority', [string] $TmpSshPriority,
+            '--name', $ruleName, '--priority', [string] $priority,
             '--direction', 'Inbound', '--access', 'Allow', '--protocol', 'Tcp',
             '--source-address-prefixes', "$ip/32",
             '--destination-port-ranges', '22',
             '--description', $desc, '--only-show-errors', '--output', 'none')
 if ($Subscription) { $azArgs += @('--subscription', $Subscription) }
-& az @azArgs 2>$null | Out-Null
+# Capture az's own error output so a failed create is diagnosable — the old code
+# discarded stderr and the failure mode (a priority collision, D-40) was
+# invisible. $ErrorActionPreference is relaxed around the call so native stderr
+# records land in $azOut instead of throwing before $LASTEXITCODE is checked.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$azOut = & az @azArgs 2>&1
+$ErrorActionPreference = $prevEap
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to create NSG rule '$ruleName' in NSG '$nsgName' (RG '$ResourceGroup')."
+    $azText = (($azOut | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+    }) -join "`n").Trim()
+    throw "Failed to create NSG rule '$ruleName' in NSG '$nsgName' (RG '$ResourceGroup').`naz output:`n$azText"
 }
 Write-Ok "Rule '$ruleName' is active."
 Write-Warn 'Close it when you are done:  pwsh scripts/allow-ip.ps1 -Remove'

@@ -206,6 +206,19 @@ pwsh scripts/allow-ip.ps1 -Remove   # close it again
 If your IP changes, re-run `allow-ip.ps1` (it sweeps the stale rule automatically).
 If the **VM's** IP changed (rebuild/restart), re-query it with `az vm list-ip-addresses`.
 
+**Multiple operators.** An auto-detect run sweeps every `tmp-ssh-*` rule whose source is
+not the caller's IP — including another operator's. With more than one operator, grant
+and revoke by name with `-IpAddress` (it skips the sweep):
+
+```powershell
+pwsh scripts/allow-ip.ps1 -IpAddress 203.0.113.5           # grant a specific operator/IP
+pwsh scripts/allow-ip.ps1 -IpAddress 203.0.113.5 -Remove   # revoke it
+```
+
+Rules are created at the lowest free NSG priority >= 300 (D-40), so several can coexist.
+The NSG rule and the `authorized_keys` entry are **separate grants** — a new operator
+needs both, and revoking one alone leaves the other half open.
+
 ### 2.2 Update ARTEX
 
 Bump the pinned tag in **two** places — the `-Tag` default in `scripts/bootstrap.sh` /

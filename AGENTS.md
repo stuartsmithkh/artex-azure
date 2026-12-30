@@ -62,10 +62,13 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   D-37). Values go to a 0600 temp file and
   are pushed via `az keyvault secret set --file`, never as CLI args (D-19b). New values
   are printed once.
-- **`allow-ip.ps1`** — temporary SSH access (D-04/D-19d). Resolves the caller's public
-  IPv4, creates/refreshes an inbound `tmp-ssh-<ip>` NSG rule for TCP/22 from `<ip>/32`,
-  `-Remove` deletes it, and every normal run sweeps stale `tmp-ssh-*` rules. NSG rules
-  support no tags, so the creation-time marker lives in `--description`.
+- **`allow-ip.ps1`** — temporary SSH access (D-04/D-19d, D-40). Resolves the caller's public
+  IPv4 (or `-IpAddress` for a named source), creates/refreshes an inbound `tmp-ssh-<ip>` NSG
+  rule for TCP/22 from `<ip>/32` at the lowest free priority >= 300 (priorities are scanned
+  at create time, never assumed — D-40), `-Remove` deletes it, and every auto-detect run
+  sweeps stale `tmp-ssh-*` rules — so with multiple operators, always use `-IpAddress`
+  (it skips the sweep). NSG rules support no tags, so the creation-time marker lives in
+  `--description`.
 - **`publish-template.ps1`** — human path for the portal button (D-30): compiles
   `main.bicep` → `main.json` and publishes it as the asset of a rolling GitHub release
   tagged `template`.
@@ -127,7 +130,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-39** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-40** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -166,7 +169,7 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-39**); every non-obvious choice has its
+`docs/DECISIONS.md` is the decision log (**D-01…D-40**); every non-obvious choice has its
 rationale there. Record new choices as **new** entries (D-40, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.

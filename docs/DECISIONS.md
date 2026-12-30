@@ -1040,3 +1040,50 @@ requires `sshPublicKey` by design (D-06), so it cannot lint standalone.
 `.github/workflows/lint.yml` (new), `AGENTS.md` (Current state, Read first, Pinned
 decisions, Verification), `README.md` (decision count, Documentation table, Contributing
 section).
+
+## D-40 — allow-ip.ps1 scans NSG priorities, reads ARM singular fields, and documents the multi-operator workflow
+
+**Context:** Adding SSH access for a second operator (2026-12-30) exposed two latent
+defects in `scripts/allow-ip.ps1` that the single-operator model had hidden. (1) The
+script created every `tmp-ssh-*` rule at a fixed priority 300, relying on the
+auto-detect sweep — which is skipped when `-IpAddress` is given — to guarantee 300 was
+free. The moment a second rule existed (the first operator's own live rule at 300), any
+`-IpAddress` add failed with a suppressed `az` error and no fallback. (2)
+`Get-TmpSshRules` read `source`/`destination` only from ARM's plural fields
+(`sourceAddressPrefixes`/`destinationPortRanges`), but ARM stores a single value in the
+singular field (`sourceAddressPrefix`, `destinationPortRange`) and leaves the plural
+array empty (verified against the live NSG, 2026-12-30). On the auto-detect path the
+sweep therefore saw every /32 source as empty and deleted *and re-created* the caller's
+own rule on every run, and the final listing printed empty `src=`/`dst=` columns.
+
+**Decision:** (a) Priorities are now scanned at create time: a refresh keeps the
+existing rule's priority; a new rule gets the lowest free priority >= 300, scanning
+every rule in the NSG (not just `tmp-ssh-*`) with a hard cap of 4096.
+`$TmpSshPriority` becomes `$TmpSshPriorityBase`/`$TmpSshPriorityMax`. (b) A new
+`Get-NsgRules` normalises every rule through `Get-FieldValues`, which merges ARM's
+plural and singular field forms (guarded by `PSObject.Properties` for Set-StrictMode
+safety); `Get-TmpSshRules` filters that to `tmp-ssh-*`. The sweep now behaves as
+documented — only rules whose source is not the caller's IP are removed. (c) A failed
+`create` surfaces `az`'s own error output in the thrown message (`$ErrorActionPreference`
+relaxed around the call so native stderr is captured instead of discarded) — the
+suppressed error is what made defect (1) hard to diagnose. (d) The single-operator
+assumption becomes an explicit multi-operator note in the script header and RUNBOOK
+§2.1: with more than one operator, use `-IpAddress` for named adds/removes (it skips
+the sweep); auto-detect still cuts other operators' rules. The NSG rule and the
+`authorized_keys` entry are documented as separate grants. This supersedes only the
+mechanism D-04 described ("the sweep guarantees at most one tmp-ssh rule exists");
+D-04's lazy-expiry model, /32 sources, description-as-tag, and final listing are
+unchanged.
+
+**Rejected:** (a) keep the fixed 300 and make operators clear collisions manually —
+the status quo, and the bug this entry fixes; (b) use `az network nsg rule update` for
+the refresh path — `create` is an ARM PUT (create-or-update) and one code path beats
+two branches (the refresh path is exercised live, 2026-12-30); (c) scope the sweep by
+rule description or age (the alternative the old header comment proposed) — deferred:
+not needed while explicit `-IpAddress` is the supported multi-operator path; (d) scan
+only Allow+Inbound rules — Azure's priority-uniqueness scoping has been observed to
+differ between versions; scanning every rule is safer and costs nothing at this scale.
+
+**Applied to:** `scripts/allow-ip.ps1`, `docs/RUNBOOK.md` (§2.1), `docs/DECISIONS.md`
+(this entry), `AGENTS.md` (Current state, Read first, Pinned decisions), `README.md`
+and `CONTRIBUTING.md` (decision count).
