@@ -1015,13 +1015,14 @@ The PowerShell job fails on **Error-severity findings only**.
 **Why:** the repo is preparing for open-source release, and public repos are expected to
 have a disclosure path, contribution guidance, and at least minimal CI. A lint workflow
 has no credentials and no write scope, so it adds no credential surface — the concern that
-killed deploy CI under D-33 does not apply. Error-only severity because at the time of
-writing `scripts/*.ps1` carry **0 Error and 44 Warning** findings from PSScriptAnalyzer,
-and every Warning is a deliberate, reviewed choice: `Write-Host` for operator-facing
-coloured output, no BOM (`.gitattributes` forces LF), plain functions without
-`ShouldProcess`, and plural function nouns. Failing on Warning would force a rewrite of
-reviewed code for no security or correctness gain. Root-level `SECURITY.md` because GitHub
-only auto-detects it there (Security tab → private vulnerability reporting); no personal
+killed deploy CI under D-33 does not apply. Error-only severity because `scripts/*.ps1`
+carry **0 Error** findings from PSScriptAnalyzer (Warning count moves with script edits —
+42 at the 2026-12-30 pre-publication review), and every Warning is a deliberate, reviewed
+choice: `Write-Host` for operator-facing coloured output, no BOM (`.gitattributes` forces
+LF), plain functions without `ShouldProcess`, and plural function nouns. Failing on Warning
+would force a rewrite of reviewed code for no security or correctness gain. Root-level
+`SECURITY.md` because GitHub only auto-detects it there (Security tab → private
+vulnerability reporting); no personal
 email is published anywhere, consistent with the 2026-12-30 PII audit that removed the
 only leak (a personal Gmail in commit metadata).
 

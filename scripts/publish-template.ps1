@@ -7,7 +7,8 @@
 
 .DESCRIPTION
     Human path for the same job .github/workflows/publish-template.yml does
-    automatically on every push to main that touches infra/main.bicep:
+    automatically on every push to main that touches infra/main.bicep or
+    infra/cloud-init.yml (both are template inputs):
 
       1. Verifies az, gh, and git are present and gh is authenticated.
       2. Resolves the repository slug from `git remote get-url origin`
