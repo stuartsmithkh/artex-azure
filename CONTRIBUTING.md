@@ -6,7 +6,7 @@ Thanks for your interest. This is a small, design-first repository — read befo
 
 1. [README.md](README.md) — the public face and quick start.
 2. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system design and the deployment model.
-3. [docs/DECISIONS.md](docs/DECISIONS.md) — the decision log, **D-01 … D-41**. **Implement
+3. [docs/DECISIONS.md](docs/DECISIONS.md) — the decision log, **D-01 … D-42**. **Implement
    these; do not re-litigate them.**
 4. [docs/SECURITY.md](docs/SECURITY.md) — hardening and secret-handling invariants.
 5. [docs/RUNBOOK.md](docs/RUNBOOK.md) — the operating procedures the scripts support.

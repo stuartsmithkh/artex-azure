@@ -1118,3 +1118,52 @@ throttle, not save; `docs/COSTS.md` says so explicitly.
 `docs/COSTS.md` (capacity references; Foundry section reframed to compute + per-token
 pricing with no projected totals), `docs/RUNBOOK.md` (§1.1 quota-headroom check),
 `AGENTS.md` / `README.md` / `CONTRIBUTING.md` (decision count), this entry.
+
+## D-42 — gpt-6-luna first-task procedure: `max_completion_tokens` cap, `reasoning_effort='none'` via DB, never Save the profile form
+
+**Context:** The first live pen-test task (2026-12-30) failed repeatedly for two
+gpt-6-luna-specific reasons in ARTEX v0.7.2, both root-caused by direct API-level
+curl tests against the Foundry endpoint:
+
+1. **Token cap field.** ARTEX sends the profile's Cap field verbatim; gpt-6-luna
+   rejects `max_tokens` with a 400 and requires `max_completion_tokens`. Fixed by
+   setting the profile's Cap field to `max_completion_tokens` (a plaintext profile
+   setting, safe to edit).
+2. **`reasoning_effort` vs function tools.** With `reasoning_effort` empty, every
+   gpt-6-luna request carrying function tools returns 400: *"Function tools with
+   reasoning_effort are not supported for gpt-6-luna … set reasoning_effort to
+   'none'"*. Proven at the API level: tools + `reasoning_effort:"none"` → 200;
+   tools + `""` → 400. The agent loop is entirely tool-calling, so an empty value
+   fails every task at the first LLM call. **The v0.7.2 UI cannot set `none`:** the
+   "Thinking effort" dropdown offers only `Not sent (default) | low | medium | high |
+   xhigh | max`, and the deployed binary contains zero `gpt-6-luna` strings (no
+   auto-detect — a HEAD-only feature, unreleased). Worse, **any Save on the profile
+   form writes the form value back**, resetting `reasoning_effort` to `''` and
+   silently re-breaking tool-calling. This was observed live: a UI profile save at
+   06:37:09 reset the value and the next task hit the 400 again.
+
+**Decision:** Document the working first-task procedure as RUNBOOK §1.7 (D-42):
+(a) profile Cap field = `max_completion_tokens`; (b) `reasoning_effort='none'` is
+set **via the database** (`UPDATE llm_profiles SET reasoning_effort = chr(110)||…`
+— `chr()` concatenation because `$$`/quote literals are mangled by shell expansion
+over ssh) followed by `sudo docker restart artex-artex-1`; (c) **never press Save on
+the LLM profile form** while running v0.7.2 against gpt-6-luna — if a save happened,
+re-apply (b); (d) scope-approval and the sandbox-egress warning are noted; (e) 429s
+mean raise capacity (D-41) or cut concurrency, and a fresh task beats retrying a
+failed one. A symptom→cause→fix table closes the section. This is an operational
+procedure for the deployed version, not a code change: the repo does not patch the
+ARTEX binary, and the durable fix (gpt-6-luna awareness in the profile form) exists
+only on unreleased upstream `main`.
+
+**Rejected:** (a) set `reasoning_effort='none'` through the UI — impossible in
+v0.7.2; the dropdown has no `none` and no auto-detect; (b) patch the ARTEX binary or
+fork upstream for a tooltip/auto-detect — out of scope; the repo runs pinned upstream
+images (D-01), and upgrading is an explicit operator decision; (c) set
+`reasoning_effort='low'`+ instead of `none` — untested with function tools and the
+400 is specific to *any* non-`none` value being sent alongside tools in
+`/v1/chat/completions`; `none` is the proven-working value; (d) leave `reasoning_effort`
+unset and switch the profile to `/v1/responses` — the engine builds providers for
+`/v1/chat/completions` in v0.7.2; changing the wire format is not a config change.
+
+**Applied to:** `docs/RUNBOOK.md` (§1.7, new), `docs/DECISIONS.md` (this entry),
+`AGENTS.md` / `README.md` / `CONTRIBUTING.md` (decision count).

@@ -192,6 +192,65 @@ Requires `gh auth login`. Idempotent — re-running just replaces the asset.
 > The button only resolves for anonymous portal fetches once the repository is **public**
 > (D-30). Until then, the CLI Quick start (§1.1) is the supported path.
 
+### 1.7 First pen-test task (gpt-6-luna)
+
+The first live task against a target validates the whole chain: profile → engine → Foundry →
+agent loop. Two gpt-6-luna quirks in ARTEX **v0.7.2** must be handled or the task fails
+(D-42); both were root-caused on 2026-12-30.
+
+**1. Create the LLM profile (System → LLM in the panel):**
+
+- Format `openai`, base URL `https://<foundry-account>.services.ai.azure.com/openai/v1`,
+  model `gpt-6-luna`, API key = the `artex-foundry-key` secret.
+- **Cap field must be `max_completion_tokens`, not `max_tokens`.** gpt-6-luna rejects
+  `max_tokens` with a 400; the profile's token-cap field name is what ARTEX sends.
+- Set the profile as default.
+
+**2. Set `reasoning_effort` to `none` via the database — the UI cannot do it.**
+
+The v0.7.2 "Thinking effort" dropdown offers only `Not sent (default) | low | medium | high |
+xhigh | max` — there is **no `none` option**, and the binary has no gpt-6-luna auto-detect.
+With `reasoning_effort` empty, gpt-6-luna returns **400** for any request carrying function
+tools: *"Function tools with reasoning_effort are not supported for gpt-6-luna … To use
+function tools, use /v1/responses or set reasoning_effort to 'none'."* The agent loop is
+entirely tool-calling, so an empty value means every task fails at the first LLM call.
+
+```bash
+# On the VM. chr() concatenation avoids quoting hazards over ssh; see D-42.
+sudo docker exec artex-postgres-1 psql -U artex -d artex -c \
+  "UPDATE llm_profiles SET reasoning_effort = chr(110)||chr(111)||chr(110)||chr(101) WHERE id = 1"
+sudo docker restart artex-artex-1
+```
+
+Verify in `sudo docker logs artex-artex-1 --tail 20`: `[engine] built provider for LLM
+profile 1`, `LLM configured from DB`, health endpoint 200.
+
+**3. Never press Save on the LLM profile form afterwards.** Any save writes the form's
+value back — the dropdown cannot represent `none`, so it writes `''` and silently
+re-breaks tool-calling. If a task starts failing with the 400 above after someone touched
+the profile page, re-apply step 2 and restart. (Upstream `main` has a gpt-6-luna tooltip
+documenting this; v0.7.2 does not.)
+
+**4. Approve the task scope; note the egress warning.** Creating a task produces a scope row
+that must be operator-approved in the panel. A warning like *"sandbox egress empty … every
+connection from the sandbox will be denied"* is informational: if agent commands later fail
+with **connection-denied** errors (not LLM errors), enable the egress overlay for the scope.
+
+**5. Watch for 429s.** A burst of `429 rate_limit_exceeded` ("exceeded token rate limit")
+means the deployment's TPM quota is exhausted — raise `foundryCapacity` (D-41) or reduce
+ARTEX concurrency. The engine's circuit breaker trips on 429s and intent retries are
+exhausted; start a **fresh task** rather than retrying a failed one.
+
+**Symptom → cause → fix:**
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| 400 mentioning `max_tokens` | profile Cap field is `max_tokens` | set Cap to `max_completion_tokens` (§1.7 step 1) |
+| 400 "Function tools with reasoning_effort are not supported" | `reasoning_effort` is `''` (a profile save reset it) | re-apply step 2, restart panel |
+| 429 `rate_limit_exceeded`, breaker tripped | TPM quota exhausted | raise capacity (D-41) or cut concurrency; new task |
+| 401 from the endpoint | stale `artex-foundry-key` after key renewal | rotate per §2.6 step 4 |
+| connection-denied in agent commands | sandbox egress empty | enable the egress overlay for the scope |
+
 ## 2. Day-2 operations
 
 ### 2.1 SSH access

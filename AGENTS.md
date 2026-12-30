@@ -130,7 +130,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-41** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-42** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -169,8 +169,8 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-41**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-42, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-42**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-43, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 
