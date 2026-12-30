@@ -40,17 +40,38 @@
     Optional override for the target resource group. Defaults to '<prefix>-rg'
     from infra/main.bicepparam.
 
+.PARAMETER IpAddress
+    Optional. A specific public IPv4 address (dotted quad, /32 implied) to open
+    or close SSH for, instead of auto-detecting the caller's own public IP. Use
+    this to grant access to a source other than the machine you run from (e.g. a
+    static office IP, a colleague, or a jump host). Must be a bare IPv4 address
+    — CIDR notation is rejected (the source is always a /32, D-19d).
+
+    IMPORTANT: when -IpAddress is given the stale-rule SWEEP is skipped, so an
+    explicit add never removes rules opened for other sources. The sweep only
+    runs on the auto-detect path, where its job is to self-heal your own IP
+    change.
+
 .PARAMETER Remove
-    Delete the temporary SSH rule for the caller's current IP instead of adding
-    it. Stale rules from other IPs are left alone (a normal run sweeps those).
+    Delete the temporary SSH rule for the caller's current IP (or for
+    -IpAddress, if given) instead of adding it. Stale rules from other IPs are
+    left alone (a normal auto-detect run sweeps those).
 
 .EXAMPLE
     pwsh scripts/allow-ip.ps1
     # open SSH for your current IP; prints all open tmp-ssh-* rules when done
 
 .EXAMPLE
+    pwsh scripts/allow-ip.ps1 -IpAddress 203.0.113.5
+    # open SSH for a specific IP without touching any existing rules
+
+.EXAMPLE
     pwsh scripts/allow-ip.ps1 -Remove
     # close your current IP's SSH rule again
+
+.EXAMPLE
+    pwsh scripts/allow-ip.ps1 -IpAddress 203.0.113.5 -Remove
+    # close the rule for that specific IP
 
 .NOTES
     Requires the Azure CLI ('az') and an authenticated session with a completed
@@ -62,6 +83,9 @@ param(
     [string] $Subscription,
 
     [string] $ResourceGroup,
+
+    [Alias('SourceIp', 'Ip')]
+    [string] $IpAddress,
 
     [switch] $Remove
 )
@@ -203,11 +227,29 @@ function Show-TmpSshRules {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-$ip = Get-PublicIPv4
+# Resolve the target IP. An explicit -IpAddress wins; otherwise auto-detect the
+# caller's own public IPv4. $explicitIp drives the sweep decision below.
+$explicitIp = -not [string]::IsNullOrWhiteSpace($IpAddress)
+if ($explicitIp) {
+    # Strict dotted-quad IPv4 validation (no CIDR, no hostname, no IPv6).
+    $candidate = $IpAddress.Trim()
+    if ($candidate -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
+        throw "-IpAddress must be a bare IPv4 dotted quad (e.g. 203.0.113.5), got '$IpAddress'. CIDR notation is not accepted — the source is always a /32 (D-19d)."
+    }
+    foreach ($octet in $candidate.Split('.')) { if ([int]$octet -gt 255) { throw "-IpAddress '$IpAddress' has an octet greater than 255." } }
+    $parsedIp = [System.Net.IPAddress]::Parse($candidate)
+    if ($parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        throw "-IpAddress '$IpAddress' is not a valid IPv4 address."
+    }
+    $ip = $candidate
+    Write-Step 'Target IP (explicit -IpAddress)'
+    Write-Ok "IPv4        : $ip"
+} else {
+    $ip = Get-PublicIPv4
+    Write-Step 'Caller public IP'
+    Write-Ok "Public IPv4 : $ip"
+}
 $ruleName = 'tmp-ssh-' + ($ip -replace '\.', '-')   # e.g. tmp-ssh-203-0-113-45
-
-Write-Step 'Caller public IP'
-Write-Ok "Public IPv4 : $ip"
 Write-Ok "Rule name   : $ruleName"
 
 # --- -Remove: delete the rule for the caller's current IP, then list. -------
@@ -225,16 +267,24 @@ if ($Remove) {
 # --- Normal run: sweep stale rules, then (re)create the rule for this IP. ---
 # Sweep first so at most one tmp-ssh rule remains when we create ours — that is
 # what keeps the fixed priority collision-free (D-04 lazy expiry).
-Write-Step 'Sweeping stale tmp-ssh-* rules'
-$swept = 0
-foreach ($r in (Get-TmpSshRules)) {
-    if (@($r.source) -notcontains "$ip/32") {
-        Write-Ok ("Sweeping stale rule '{0}' (source: {1})" -f $r.name, ($r.source -join ', '))
-        $null = Remove-NsgRule -Name $r.name
-        $swept++
+#
+# The sweep ONLY runs on the auto-detect path. When -IpAddress is given the
+# operator is managing one specific source, and sweeping would delete rules
+# opened for other sources (including the caller's own). Skip it there.
+if ($explicitIp) {
+    Write-Step 'Explicit -IpAddress given — skipping stale-rule sweep (other rules are left untouched)'
+} else {
+    Write-Step 'Sweeping stale tmp-ssh-* rules'
+    $swept = 0
+    foreach ($r in (Get-TmpSshRules)) {
+        if (@($r.source) -notcontains "$ip/32") {
+            Write-Ok ("Sweeping stale rule '{0}' (source: {1})" -f $r.name, ($r.source -join ', '))
+            $null = Remove-NsgRule -Name $r.name
+            $swept++
+        }
     }
+    if ($swept -eq 0) { Write-Ok 'No stale rules to sweep.' }
 }
-if ($swept -eq 0) { Write-Ok 'No stale rules to sweep.' }
 
 Write-Step "Opening SSH for $ip (TCP/22, priority $TmpSshPriority)"
 # NSG security rules support no tags, so the creation time (D-04's "tag") is
