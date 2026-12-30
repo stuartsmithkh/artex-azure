@@ -53,10 +53,13 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   key from `$env:ARTEX_SSH_PUBKEY` or a prompt into a **temp** `.bicepparam` that is
   deleted in a `finally` block (gitignored via `.deploy-*`).
 - **`setup-secrets.ps1`** — one-time secret bootstrap. Discovers the KV and Foundry
-  accounts by resource type in the RG, generates the three app secrets **only where
-  absent** (≥256-bit `RandomNumberGenerator`, base64url — never `Get-Random`, never
-  regenerated), fetches the Foundry key/endpoint/model (D-20), then grants the VM MI
-  *Key Vault Secrets User* **per secret** (D-20, D-31). Values go to a 0600 temp file and
+  accounts by resource type in the RG, self-grants the caller *Key Vault Secrets Officer*
+  on the vault (D-37), generates the three app secrets **only where
+  absent** (≥256-bit `RandomNumberGenerator` — never `Get-Random`, never
+  regenerated; base64url, except `artex-secret-key` which is hex because the app's
+  decoder rejects unpadded base64url — D-38), fetches the Foundry key/endpoint/model (D-20),
+  then grants the VM MI *Key Vault Secrets User* **per secret** via ARM REST (D-20, D-31,
+  D-37). Values go to a 0600 temp file and
   are pushed via `az keyvault secret set --file`, never as CLI args (D-19b). New values
   are printed once.
 - **`allow-ip.ps1`** — temporary SSH access (D-04/D-19d). Resolves the caller's public
@@ -111,7 +114,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-36** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-38** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -150,8 +153,8 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-36**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-37, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-38**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-39, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 

@@ -145,6 +145,8 @@ Invariants:
 - **KV values are never regenerated** by any script; `setup-secrets.ps1` is idempotent.
 - **Secret generation and transport:** values come from a cryptographically secure RNG
   (`[System.Security.Cryptography.RandomNumberGenerator]`, ≥ 256 bits) — never `Get-Random`.
+  `artex-secret-key` is stored as 64-char lowercase hex; the app's decoder rejects
+  unpadded base64url (D-38).
   Secret values are never passed as command-line arguments (visible in process lists and in
   `~/.azure` command history): they go through a 0600 temp file (`az keyvault secret set
   --file`) or stdin, deleted immediately after use.

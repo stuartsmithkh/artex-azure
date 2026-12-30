@@ -385,6 +385,9 @@ function Write-NewSecret {
 
 # Cryptographically secure random string (>= 256 bits), URL-safe (base64url,
 # no padding) so it is safe inside .env values and connection strings.
+# NOTE: artex-secret-key does NOT use this — the ARTEX app's "secrets at
+# rest" decoder rejects unpadded base64url ("must be 32 bytes, base64 or
+# hex encoded"; found via first live bootstrap). It uses New-RandomHexSecret.
 function New-RandomSecret {
     param([int] $Bytes = 32)
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -396,6 +399,24 @@ function New-RandomSecret {
         $rng.Dispose()
     }
     return [Convert]::ToBase64String($buf).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# Cryptographically secure 256-bit secret as lowercase hex. The ARTEX app
+# accepts "32 bytes, base64 or hex" for ARTEX_SECRET_KEY; hex is chosen
+# because it contains no characters that could ever need quoting in .env,
+# and it avoids the base64url-vs-std-base64 padding trap that broke the
+# first live bootstrap (2026-12-30).
+function New-RandomHexSecret {
+    param([int] $Bytes = 32)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $buf = New-Object byte[] $Bytes
+        $rng.GetBytes($buf)
+    }
+    finally {
+        $rng.Dispose()
+    }
+    return (-join ($buf | ForEach-Object { $_.ToString('x2') }))
 }
 
 # ---------------------------------------------------------------------------
@@ -444,7 +465,13 @@ foreach ($name in @('artex-pg-password', 'artex-runner-token', 'artex-secret-key
         Write-Ok "$name already exists — skipping (value never regenerated, not re-printed)."
         continue
     }
-    $value = New-RandomSecret
+    if ($name -eq 'artex-secret-key') {
+        # Hex, not base64url: the app's decoder requires padded std base64 or
+        # hex; unpadded base64url makes the panel crash-loop at startup.
+        $value = New-RandomHexSecret
+    } else {
+        $value = New-RandomSecret
+    }
     Set-KvSecret -VaultName $kvName -SecretName $name -Value $value
     $created += [pscustomobject]@{ Name = $name; Value = $value }
     Write-NewSecret $name $value

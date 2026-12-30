@@ -930,3 +930,67 @@ offline; (c) nothing — leaves the tag-mutability gap open.
 
 **Applied to:** `scripts/pins.txt` (format), `scripts/deploy.sh` (`sha_for` + post-checkout
 verification).
+
+## D-37 — Operator vault access and per-secret MI grants live in setup-secrets.ps1, via ARM REST
+
+**Decision:** `setup-secrets.ps1` (not Bicep) owns both pieces of data-plane access for a
+fresh deployment:
+
+1. It first ensures the **caller** holds *Key Vault Secrets Officer* on the vault
+   (idempotent, and it polls until the data plane honours the grant).
+2. It then grants the VM managed identity *Key Vault Secrets User* **per secret** using
+   `az rest` PUT/GET against the `roleAssignments` API (`2022-04-01`) at each
+   `…/secrets/<name>` scope, with a **deterministic assignment GUID** derived from
+   SHA256 of `secretId|principalId|roleDefinitionId` and a GET pre-check.
+
+The body of each PUT is written to a 0600 temp file and passed as `--body @file`
+(PowerShell mangles JSON quotes in native-exe arguments, so an inline `--body` is not
+valid JSON to az, and ARM rejects it with `Unsupported Media Type`).
+
+**Why:** found during the first live deployment. A freshly provisioned vault has **zero**
+data-plane role assignments, and subscription-level Owner does **not** imply Key Vault
+data-plane access — the operator could not read back the secrets the script had just
+stored, and §2.6 rotation needs write access. A role assignment scoped to a secret
+resource cannot be expressed in the template either, because the secret does not exist at
+deployment time (same reasoning as D-31, which this extends). The `az rest` route was
+forced by az CLI 2.90.0: `az role assignment create` has no `--role-definition-id` flag,
+and `--scope` on nested Key Vault secret paths fails subscription resolution
+(`(MissingSubscription)`) at every scope tested. ARM does not de-duplicate the same
+scope+principal+role carried under different assignment names, so the assignment name is
+a deterministic GUID and the GET pre-check makes re-runs safe. The correct built-in GUID
+for *Key Vault Secrets User* is `4633458b-17de-408a-b874-0445c86b69e6`.
+
+**Rejected:** (a) operator access via Bicep — impossible for the same timing reason, and
+the caller is not a deployment input; (b) `az role assignment create --scope …` — broken
+in az 2.90.0 (MissingSubscription) and cannot name custom assignments; (c) random
+assignment names — re-runs would accumulate duplicate grants under different names;
+(d) a vault-wide (not per-secret) MI grant — violates the least-privilege shape of D-11/D-20.
+
+**Applied to:** `scripts/setup-secrets.ps1` (`Ensure-OperatorVaultAccess`,
+`Ensure-KvSecretRoleAssignment`), `docs/RUNBOOK.md` §1.2 (operator-access step) and §4
+(troubleshooting row for a failed secrets run).
+
+## D-38 — ARTEX_SECRET_KEY is stored as 64-char lowercase hex, not base64url
+
+**Decision:** `artex-secret-key` is generated as **32 random bytes encoded as lowercase
+hex** (64 chars). `artex-pg-password` and `artex-runner-token` keep base64url (no
+padding). The existing live value was migrated to hex by **re-encoding the same 32
+bytes** — the key material was not regenerated.
+
+**Why:** found during the first live bootstrap. The ARTEX panel's "secrets at rest"
+decoder rejects unpadded base64url with `ARTEX_SECRET_KEY must be 32 bytes, base64 or
+hex encoded`, and the panel crash-looped until the value was re-encoded. Hex is chosen
+over padded standard base64 because it contains no characters (`+ / =`) that could ever
+need quoting in `.env`, preserving the "safe inside .env values" property the base64url
+choice existed for. The other two secrets are consumed verbatim by Postgres and the
+runner-token handshake, which accept any character set, so they were left alone —
+changing them would have forced a second credential migration for no gain.
+
+**Rejected:** (a) padded standard base64 — works, but reintroduces `+ / =` into `.env`
+values; (b) regenerate a fresh secret key instead of re-encoding — violates the
+"never regenerate" invariant (SECURITY.md) when the key material itself is fine;
+(c) patch the app's decoder — upstream image, digest-pinned (D-26).
+
+**Applied to:** `scripts/setup-secrets.ps1` (`New-RandomHexSecret`, per-name selection in
+the app-secrets loop), `docs/SECURITY.md` (secret-generation bullet), live KV value
+(`artex-kv-env/artex-secret-key`, re-encoded 2026-12-30).

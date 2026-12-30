@@ -138,7 +138,7 @@ fi
 git -C "$BASE/app" checkout --force "$COMMIT_REF" \
   || die "git checkout of '${COMMIT_REF}' failed."
 # Optional source pin (third column of pins.txt): images are digest-pinned, but a
-git tag is mutable — if pins.txt records the commit SHA the tag pointed at when
+# git tag is mutable — if pins.txt records the commit SHA the tag pointed at when
 # the digests were resolved, verify the checkout matches so a moved/force-pushed
 # upstream tag cannot silently change the deployed source. Absent column = no check.
 EXPECTED_SHA="$(sha_for "ghcr.io/baarai/artex:${TARGET_TAG}")"

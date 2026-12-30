@@ -54,14 +54,15 @@ pwsh scripts/setup-secrets.ps1
 ```
 
 First, the script ensures **you** (the caller) hold *Key Vault Secrets Officer* on the vault
-— idempotently. A freshly deployed vault has no data-plane role assignments at all (the
+— idempotently (D-37). A freshly deployed vault has no data-plane role assignments at all (the
 template grants only the VM MI per-secret read access, D-11/D-15), and subscription-level
 Owner does **not** imply Key Vault data-plane access. Creating that assignment requires
 Owner or User Access Administrator; without it the script prints the exact command for an
 administrator to run.
 
 Then it generates `artex-pg-password`, `artex-runner-token`, `artex-secret-key` (only where not
-already present), stores them in Key Vault, and **prints each one exactly once**. It also
+already present; the secret key is hex-encoded — D-38), stores them in Key Vault, and
+**prints each one exactly once**. It also
 fetches the Azure AI Foundry values into the vault (D-20): `artex-foundry-key` (account key,
 printed once), `artex-foundry-endpoint` and `artex-foundry-model` (non-secret config).
 
