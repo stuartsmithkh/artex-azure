@@ -117,10 +117,13 @@ resource nsgFabricRule 'Microsoft.Network/networkSecurityGroups/securityRules@20
     direction: 'Inbound'
     access: 'Allow'
     protocol: '*'
-    sourcePortRanges: ['*']
-    sourceAddressPrefixes: ['168.63.129.0/24']
-    destinationPortRanges: ['*']
-    destinationAddressPrefixes: ['*']
+    // Singular properties accept '*' and tag-style values; the plural *es
+    // arrays reject '*' and well-known tags (found via live apply:
+    // SecurityRuleParameterContainsInvalidPortRanges / UnsupportedValue).
+    sourcePortRange: '*'
+    sourceAddressPrefix: '168.63.129.0/24'
+    destinationPortRange: '*'
+    destinationAddressPrefix: '*'
   }
 }
 
@@ -264,6 +267,9 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
         ssh: {
           publicKeys: [
             {
+              // The Compute API requires the install path alongside the key
+              // (found via live apply: publicKeys.path invalid).
+              path: '/home/${adminUsername}/.ssh/authorized_keys'
               keyData: sshPublicKey
             }
           ]
@@ -386,9 +392,20 @@ resource storageLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@
 // Entra tokens (D-20). Model availability + quota are region-dependent: verify
 // before apply (RUNBOOK §1.1).
 
-resource foundryAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
+// API version 2025-06-01 (matching the projects child resource) is required
+// for allowProjectManagement to be a typed property (found via live apply;
+// 2024-10-01 emits BCP037 and the projects API rejects accounts created
+// without allowProjectManagement).
+resource foundryAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   name: foundryName
   location: location
+  // The projects API requires a managed identity on the account before any
+  // project can be created (found via live apply: "To create projects, you
+  // must enable a managed identity on your resource"). System-assigned only;
+  // ARTEX authenticates with the account key, not this identity.
+  identity: {
+    type: 'SystemAssigned'
+  }
   tags: tags
   kind: 'AIServices'
   // Account SKU is S0 — the only SKU the AIServices account type offers (found
@@ -400,12 +417,30 @@ resource foundryAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
   }
   properties: {
     disableLocalAuth: false
+    // Required explicitly by the accounts API on update (found via live apply:
+    // "PublicNetworkAccess is required for this resource"). ARTEX calls Foundry
+    // over the public endpoint with the API key (D-20); no private endpoints
+    // are in scope.
+    publicNetworkAccess: 'Enabled'
+    // The projects child resource requires this on the parent account (found
+    // via live apply: "Project can only created under AIServices Kind account
+    // with allowProjectManagement set to true").
+    allowProjectManagement: true
+    // The projects API also requires a custom subdomain on the account before
+    // any project can be created (found via live apply: "Account must set
+    // CustomSubDomainName before creating projects"). Globally unique, like
+    // the other three global names (D-28); derived from the same parts so it
+    // moves with resourceSuffix.
+    customSubDomainName: foundryName
   }
 }
 
 resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   parent: foundryAccount
   name: 'artex'
+  // The projects API requires an explicit location (found via live apply:
+  // LocationRequired) — it must match the parent account's.
+  location: location
   properties: {
     displayName: 'ARTEX'
     description: 'ARTEX workspace (UI only — the model deployment is account-level, D-20).'
