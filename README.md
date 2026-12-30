@@ -1,16 +1,22 @@
 # ARTEX on Azure
 
-**Deploy [ARTEX](https://github.com/BaaRai/ARTEX) — a self-hosted autonomous penetration-testing platform — to Azure in one command.** One Bicep template, one VM, one `docker compose up`. No Kubernetes, no Terraform, no Ansible, no Bastion.
+**Deploy [ARTEX](https://github.com/BaaRai/ARTEX) — a self-hosted autonomous penetration-testing platform — to your own Azure subscription.** One Bicep template, one VM, Docker Compose. Pick your region, VM, storage and AI model in the Azure Portal, or accept the recommended defaults. No Kubernetes, no Terraform, no Ansible, no Bastion.
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgithub.com%2Fstuartsmithkh%2Fartex-azure%2Freleases%2Fdownload%2Ftemplate%2Fmain.json)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Infra: Azure Bicep](https://img.shields.io/badge/infra-Azure%20Bicep-0078D4?logo=microsoftazure&logoColor=white)](infra/main.bicep)
-[![Ubuntu 24.04 LTS](https://img.shields.io/badge/OS-Ubuntu%2024.04%20LTS%20gen2-E95420?logo=ubuntu&logoColor=white)](docs/ARCHITECTURE.md)
 [![ARTEX v0.7.2](https://img.shields.io/badge/ARTEX-v0.7.2-6f42c1)](https://github.com/BaaRai/ARTEX/releases)
 [![Stars](https://img.shields.io/github/stars/stuartsmithkh/artex-azure?style=social)](https://github.com/stuartsmithkh/artex-azure/stargazers)
 
+<!-- SCREENSHOT PLACEHOLDER — do not publish yet. The ARTEX dashboard screenshot goes here.
+     Once the image is received: save it as docs/assets/artex-dashboard.png and replace this
+     comment with a real reference, e.g.
+     ![ARTEX autonomous penetration-testing dashboard](docs/assets/artex-dashboard.png) -->
+
 Prefer a terminal? **[Five commands from your laptop](#quick-start)** — no portal, no browser.
+
+> **Estimated Azure cost:** ≈ **$204/month** fixed (VM + disks + static IP, 24/7) plus Azure AI Foundry token usage (≈ $2–$120 for light-to-moderate use). A realistic light-use total is **≈ $210–$330/month**. Full breakdown and how to cut it: **[docs/COSTS.md](docs/COSTS.md)**.
 
 ---
 
@@ -18,18 +24,18 @@ Prefer a terminal? **[Five commands from your laptop](#quick-start)** — no por
 
 A production-shaped Azure deployment for ARTEX, an autonomous penetration-testing platform. It provisions the **whole stack as infrastructure**: the VM, Key Vault, backup storage, a locked-down NSG, and an **Azure AI Foundry** account for the LLM backend.
 
-The app runs under **Docker Compose**, pulls its secrets from Key Vault through a **managed identity** (no credentials in the repo or in the deploy command line; they land in a root-only 0600 `.env` on the VM, owned by the service account), and is reachable **only through an SSH tunnel** — the console binds to loopback and the NSG has no rule for any application port, so there is no public app port and no reverse proxy.
+The app runs under **Docker Compose**, pulls its secrets from Key Vault through a **managed identity** (no credentials in the repo or in the deploy command line; at bootstrap they land in a 0600 file owned by the `artex` service account), and is reachable **only through an SSH tunnel** — the console binds to loopback and the NSG has no rule for any application port, so there is no public app port and no reverse proxy.
 
-**What this is not:** not a Kubernetes chart, not a Terraform module, not a SaaS, and not a tool for attacking systems you do not own.
+**What this is not:** not a Kubernetes chart, not a Terraform module, not a SaaS, and not a tool for attacking systems you do not own. "Production-shaped" means it is built for real, long-running use — hardening, backups, least-privilege IAM — not that it is a managed or multi-tenant service; you operate and secure a single VM.
 
-## Why people pick this
+## Design principles
 
-- **Sovereign by default.** Your subscription, your VM, your data. The LLM backend pins to an **EU data zone** so inference stays in-region, and Azure does not train on your data.
-- **Fail-closed network posture.** The NSG admits **zero inbound traffic** except the Azure platform fabric and a temporary rule for your current IP. The app itself is loopback-only.
+- **Your subscription, your control.** Your VM, your data. The LLM backend uses the **EU Data Zone** (`DataZoneStandard`), which Microsoft describes as processing inference within applicable EU data-boundary commitments — not a guarantee that inference stays in one region. Azure states prompts and completions are not used to train the underlying Foundry models.
+- **No public application ingress.** The NSG denies inbound traffic from the internet except the Azure platform fabric and a temporary rule for your current IP, and the app binds to loopback only.
 - **Least privilege, actually enforced.** The VM's identity gets a custom *Storage Backup Writer* role with **no delete permission**, scoped to the backup container — and *Key Vault Secrets User* scoped **per secret**, not per vault.
 - **No secrets in the repo, ever.** Application secrets are generated once into Key Vault and never regenerated. Your SSH key is a required Bicep parameter with **no default** and is never committed.
 - **Local-first, no CI deployment.** Provision, update, back up, and restore entirely from your laptop with `az` and `pwsh`. There is deliberately **no deployment workflow** — the CLI and the portal button run the same template, so CI would be a third path to the same place, at the cost of a standing Azure credential (D-33).
-- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 36 decisions, D-01 … D-36.
+- **Auditable.** Every non-obvious choice is recorded with rationale in [docs/DECISIONS.md](docs/DECISIONS.md) — 38 decisions, D-01 … D-38.
 
 ## At a glance
 
@@ -44,6 +50,7 @@ The app runs under **Docker Compose**, pulls its secrets from Key Vault through 
 | **LLM backend** | Azure AI Foundry — GPT-6 Luna, EU data zone (`DataZoneStandard`), 50k TPM |
 | **Secrets** | Azure Key Vault, read via system-assigned managed identity |
 | **Backups** | Nightly `pg_dump` + `keys/` + `data/` to blob, 14-day lifecycle |
+| **Estimated cost** | ≈ $204/month fixed + LLM usage — see [COSTS.md](docs/COSTS.md) |
 | **Network** | Loopback-only app (`127.0.0.1:8787`), SSH tunnel access, NSG closed by default |
 | **Operator tooling** | PowerShell 7+ (`pwsh`) — Windows, Linux, macOS |
 | **VM tooling** | bash |
@@ -65,11 +72,11 @@ Full design, the complete resource list, VM data layout, and the deployment and 
 
 - **One-command provisioning** — `what-if` by default, `apply` only when you say so.
 - **Azure AI Foundry LLM backend** — model, version, SKU, and rate limit are all parameters; consumed by ARTEX through its OpenAI-compatible endpoint.
-- **Managed-identity secret access** — six secrets fetched from Key Vault at bootstrap; never written to disk in the clear, never passed as a CLI argument.
-- **SSH-tunnel-only access** — no inbound app port, no public IP exposure, no reverse proxy.
+- **Managed-identity secret access** — six secrets fetched from Key Vault at bootstrap into a 0600 file owned by the service account; never passed as a CLI argument, never committed.
+- **SSH-tunnel-only access** — no public application endpoint, no inbound app port, no reverse proxy.
 - **Nightly backups** — `pg_dump` plus `keys/` and `data/` tars to blob storage via managed identity, with automatic 14-day expiry. Backups are encrypted **at rest** by Azure Storage (not end-to-end encrypted); see the accepted-risk register in `docs/SECURITY.md`.
 - **Hardened host** — IMDS/host-agent isolation for Docker bridge traffic, `ufw` mirroring the NSG, key-only SSH for a single user, `fail2ban`, automatic security updates, loopback-only app bind.
-- **Idempotent by construction** — re-running a step is safe; secrets are never regenerated once created.
+- **Repeatable by design** — re-running a step is safe and existing secrets are never regenerated; operational exceptions are documented in the runbook.
 
 ## Quick start
 
@@ -102,14 +109,27 @@ Operating procedures — update, backup, restore, grow the disk, tear down — a
 
 The button opens the Azure Portal with this stack pre-loaded, compiled from `infra/main.bicep`. Bicep stays the single source of truth; the compiled ARM template is published as a generated release asset (D-30).
 
-The form asks for **two things**:
+Everything is a parameter, so you can tune the deployment instead of accepting a fixed shape. Two fields are **required**; the rest are pre-filled with the documented defaults and can be changed.
+
+**Required:**
 
 | Field | What to enter |
 |---|---|
 | `resourceSuffix` | 1–15 lowercase letters/digits, **globally unique** — it is part of the storage, Key Vault, and Foundry names. Pick your own and keep it stable; you pass the same value to `bootstrap.sh -Suffix` (D-28). |
 | `sshPublicKey` | Your SSH **public** key for the VM's `artex` user. Stored nowhere but Azure; the deploy fails without it. |
 
-Everything else — region, VM size, disk sizes, Foundry model and SKU — is pre-filled with the documented defaults.
+**Configurable (pre-filled with defaults):**
+
+| Setting | Parameter | Default |
+|---|---|---|
+| Region | `location` | `swedencentral` |
+| VM size | `vmSize` | `Standard_D4s_v5` (4 vCPU / 16 GB) |
+| OS disk | `osDiskSizeGb` | 128 GiB |
+| Data disk | `dataDiskSizeGb` | 256 GiB |
+| LLM model | `foundryModelName` | `gpt-6-luna` |
+| LLM SKU / capacity | `foundrySku` / `foundryCapacity` | `DataZoneStandard` / 50 |
+
+The OS image (Ubuntu 24.04 LTS gen2) and the admin username (`artex`) are intentionally **not** free choices: the bootstrap scripts assume Ubuntu 24.04 and that service account, so changing them would break bring-up. Cost scales with `vmSize`, the two disk sizes, and Foundry capacity — see [docs/COSTS.md](docs/COSTS.md).
 
 **Before you click:**
 
@@ -150,9 +170,9 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 
 **Which regions work?** `swedencentral` is the documented default and the one the model defaults are verified against. Model availability is region-dependent (D-27) — check before changing it.
 
-**Is my data used to train models?** No. Azure does not train on your data, and the LLM backend is pinned to an EU data zone so inference stays in-region.
+**Is my data used to train models?** Microsoft states prompts and completions are not used to train the underlying Azure AI Foundry models, and the LLM backend uses the **EU Data Zone** (`DataZoneStandard`). That restricts inference processing to applicable EU data-boundary commitments — it is not a guarantee that inference runs in a single region. See Microsoft's Azure AI Foundry data, privacy, and residency documentation for the current commitments.
 
-**What happens to my secrets?** They are generated once into Key Vault and never regenerated. The VM reads them at bootstrap via managed identity — no secret is passed as a CLI argument or written to disk in the clear.
+**What happens to my secrets?** They are generated once into Key Vault and never regenerated. The VM reads them at bootstrap via managed identity into a 0600 file owned by the service account — no secret is passed as a CLI argument or committed to the repo.
 
 **Can I tear it all down?** Yes — `docs/RUNBOOK.md` covers destroy. Key Vault has purge protection and a 90-day soft-delete window.
 
@@ -163,7 +183,7 @@ Full hardening detail, container and IMDS isolation, secret-handling invariants,
 | Doc | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: Azure resources, repo layout, data layout, deployment model |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-36) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log with rationale (D-01 … D-38) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Hardening, container isolation, secret handling, accepted risks |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | All operating procedures: provision, access, update, backup, restore, grow, destroy |
 | [docs/COSTS.md](docs/COSTS.md) | Estimated Azure cost of the default configuration, and how to control it |
