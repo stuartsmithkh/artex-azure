@@ -46,13 +46,21 @@ ssh-keygen -t ed25519 -f $HOME\.ssh\artex_azure -C "artex-operator"
 
 ### 1.2 Generate and store app secrets
 
-**After provisioning** (the vault and the VM MI's role assignments exist in Bicep):
+**After provisioning** (the vault and the Foundry account exist in Bicep; the VM MI's
+per-secret read assignments are created by the script, D-31):
 
 ```powershell
 pwsh scripts/setup-secrets.ps1
 ```
 
-This generates `artex-pg-password`, `artex-runner-token`, `artex-secret-key` (only where not
+First, the script ensures **you** (the caller) hold *Key Vault Secrets Officer* on the vault
+— idempotently. A freshly deployed vault has no data-plane role assignments at all (the
+template grants only the VM MI per-secret read access, D-11/D-15), and subscription-level
+Owner does **not** imply Key Vault data-plane access. Creating that assignment requires
+Owner or User Access Administrator; without it the script prints the exact command for an
+administrator to run.
+
+Then it generates `artex-pg-password`, `artex-runner-token`, `artex-secret-key` (only where not
 already present), stores them in Key Vault, and **prints each one exactly once**. It also
 fetches the Azure AI Foundry values into the vault (D-20): `artex-foundry-key` (account key,
 printed once), `artex-foundry-endpoint` and `artex-foundry-model` (non-secret config).
@@ -413,6 +421,7 @@ retained secrets.
 | Console unreachable via tunnel | `allow-ip.ps1` run for your current IP? `az vm list-ip-addresses` current? `sudo ss -tlnp \| grep 8787` shows `127.0.0.1:8787`? `docker compose ps` all healthy? |
 | `deploy.sh` refuses to run | Bootstrap never completed — run §1.3 |
 | Bootstrap fails fetching secrets | VM MI has *Key Vault Secrets User*? (`az role assignment list --scope <kv-scope>`); KV reachable (outbound NSG); secrets exist (`az keyvault secret list --vault-name <kv>`) |
+| `setup-secrets.ps1` failed after storing a secret (value never printed) | The value IS in the vault — re-run the script (it skips existing secrets and never regenerates), then read it back once: `az keyvault secret show --vault-name <kv> --name <secret> --query value -o tsv` (needs *Key Vault Secrets Officer*, which §1.2 grants). Copy to your password manager immediately |
 | IMDS test from container **succeeds** | **Stop.** Container isolation failed — inspect `sudo iptables -L DOCKER-USER -n` and the FORWARD chain; check `systemctl status artex-imds-isolation` (the unit re-asserts the drops on every boot); re-run cloud-init rules if the unit is missing |
 | Rules vanished after a reboot | The `artex-imds-isolation` systemd unit should have re-applied them; check `journalctl -u artex-imds-isolation`. If the unit is gone, the VM was mutated outside Bicep — re-provision or reinstall the unit manually |
 | Backup fails | `cat /srv/artex/backups/backup.failed`; MI role assignment intact (`az role assignment list --scope <storage-scope>`); `az storage blob list ... --auth-mode login` works from the VM; disk space in staging. Note: blob **deletion** is lifecycle-policy-only — the MI role has no delete, so "permission denied" on delete attempts is expected, not a bug |

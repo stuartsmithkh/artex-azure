@@ -6,10 +6,18 @@
     Azure AI Foundry values (D-15, D-19, D-20).
 
 .DESCRIPTION
-    Run ONCE after `deploy-azure.ps1 -Action apply` (the vault, the Foundry
-    account, and the VM MI's role assignments must already exist).
+    Run ONCE after `deploy-azure.ps1 -Action apply` (the vault and the Foundry
+    account must already exist; the VM MI's per-secret role assignments are
+    created by this script, D-31).
 
-    It does two things:
+    It does three things:
+
+      0. Ensures the caller holds *Key Vault Secrets Officer* on the vault
+         (idempotent). A freshly deployed vault has NO data-plane roles — the
+         template grants only the VM MI per-secret read access (D-11/D-15),
+         and subscription-level Owner does not imply Key Vault data-plane
+         access. Creating the assignment requires Owner or User Access
+         Administrator (RUNBOOK 1.2 / 2.6).
 
       1. Generates the three ARTEX app secrets — artex-pg-password,
          artex-runner-token, artex-secret-key — and stores them in Key Vault.
@@ -30,8 +38,10 @@
     Each value is written to a 0600 temp file, pushed with
     `az keyvault secret set --file`, and the temp file is deleted immediately.
 
-    Newly created values are printed exactly once so you can copy them into
-    your password manager. Key Vault loss = secret loss — this is the only
+    Newly created values are printed exactly once — immediately after each is
+    stored — so you can copy them into your password manager. Printing as you
+    go means a failure later in the run cannot strand a stored value with no
+    off-platform copy. Key Vault loss = secret loss — this is the only
     off-platform copy that exists (RUNBOOK 1.2).
 
 .PARAMETER Subscription
@@ -180,7 +190,11 @@ function Set-KvSecret {
 
 # Key Vault Secrets User is a BUILT-IN role; its GUID is stable across
 # subscriptions/tenants, so the assignment can reference it directly.
-$script:KeyVaultSecretsUserRole = 'a40ae570-6f16-4489-8f58-12d1b043fa4f'
+# VERIFIED against the live ARM API (roleDefinitions?$filter=roleName eq ...).
+# NOTE: an earlier revision hardcoded a40ae570-6f16-4489-8f58-12d1b043fa4f,
+# which does not exist in any tenant and made every grant fail with
+# RoleDefinitionDoesNotExist. The correct built-in GUID is below.
+$script:KeyVaultSecretsUserRole = '4633458b-17de-408a-b874-0445c86b69e6'
 
 # Idempotently grant the VM's managed identity "Key Vault Secrets User" scoped to
 # ONE secret, so the VM can read that secret and no others (D-20).
@@ -189,32 +203,184 @@ $script:KeyVaultSecretsUserRole = 'a40ae570-6f16-4489-8f58-12d1b043fa4f'
 # scoped to a secret resource cannot resolve at deployment time: the secret does
 # not exist until this script creates it (D-31). The template still creates the
 # container-scoped backup role assignment, which does exist at that point.
+#
+# Uses `az rest` (the ARM roleAssignments API) rather than `az role assignment
+# create`, for two reasons found during the first live run:
+#   * the CLI has no --role-definition-id flag (it was rejected outright), and
+#   * `az role assignment --scope <nested keyvault secret path>` fails to
+#     resolve the subscription in some CLI builds (MissingSubscription).
+# `az rest` is not subject to either limitation. The assignment name is a
+# deterministic GUID so the PUT stays idempotent even if the pre-check below
+# ever missed an existing assignment (ARM does not de-duplicate the same
+# scope+principal+role carried under different assignment names).
 function Ensure-KvSecretRoleAssignment {
     param(
         [Parameter(Mandatory)][string] $SecretName,
         [Parameter(Mandatory)][string] $VaultId,
         [Parameter(Mandatory)][string] $VmPrincipalId
     )
-    $secretId = "$VaultId/secrets/$SecretName"
-    $listArgs = @('role', 'assignment', 'list', '--scope', $secretId,
-                  '--query', '[].principalId', '-o', 'tsv')
+    if ($VaultId -notmatch '^/subscriptions/([^/]+)/') {
+        throw "VaultId is not a full ARM resource id: $VaultId"
+    }
+    $subId     = $Matches[1]
+    $roleDefId = "/subscriptions/$subId/providers/Microsoft.Authorization/roleDefinitions/$($script:KeyVaultSecretsUserRole)"
+    $secretId  = "$VaultId/secrets/$SecretName"
+    $apiVer    = '2022-04-01'
+
+    # Already granted directly on this secret? (idempotency + accurate report)
+    $listJson = & az rest --method get --only-show-errors `
+        --uri "https://management.azure.com$secretId/providers/Microsoft.Authorization/roleAssignments?api-version=$apiVer" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $parsed = $null
+        try { $parsed = ($listJson -join "`n") | ConvertFrom-Json } catch { $parsed = $null }
+        if ($parsed -and $parsed.PSObject.Properties['value']) {
+            foreach ($a in @($parsed.value)) {
+                if ($a.PSObject.Properties['properties'] -and
+                    "$($a.properties.principalId)" -eq $VmPrincipalId -and
+                    "$($a.properties.roleDefinitionId)" -like "*$($script:KeyVaultSecretsUserRole)") {
+                    return $false
+                }
+            }
+        }
+    }
+
+    # Deterministic assignment name => re-running updates the same assignment
+    # resource instead of creating a duplicate.
+    $seedBytes = [System.Text.Encoding]::UTF8.GetBytes("$secretId|$VmPrincipalId|$roleDefId")
+    $hash = [System.Security.Cryptography.SHA256]::HashData($seedBytes)
+    # A PowerShell array slice yields Object[], which [guid]::new() would treat as a
+    # string; copy the first 16 SHA256 bytes into a real byte[] for the byte[] ctor.
+    $guidBytes = New-Object byte[] 16
+    [Array]::Copy($hash, $guidBytes, 16)
+    $assignmentName = [guid]::new($guidBytes).ToString()
+
+    # PowerShell mangles the quotes in a JSON string passed as a native-exe
+    # argument, so az would no longer see valid JSON and would not default
+    # Content-Type to application/json (ARM: "Unsupported Media Type"). Pass
+    # the body from a temp file instead - the same pattern deploy-azure.ps1
+    # uses for the custom role definition. The body carries no secret values.
+    $body = [ordered]@{
+        properties = [ordered]@{
+            roleDefinitionId = $roleDefId
+            principalId      = $VmPrincipalId
+            principalType    = 'ServicePrincipal'
+        }
+    } | ConvertTo-Json -Depth 5
+
+    $putUri = "https://management.azure.com$secretId/providers/Microsoft.Authorization/roleAssignments/$($assignmentName)?api-version=$apiVer"
+    $bodyTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('.artex-roleassign-' + [guid]::NewGuid().ToString('N') + '.json')
+    try {
+        [System.IO.File]::WriteAllText($bodyTemp, $body, (New-Object System.Text.UTF8Encoding($false)))
+        $errFile = Join-Path ([System.IO.Path]::GetTempPath()) ('.artex-roleassign-err-' + [guid]::NewGuid().ToString('N') + '.txt')
+        try {
+            & az rest --method put --uri $putUri --body "@$bodyTemp" --only-show-errors 2> $errFile | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                $armErr = if (Test-Path -LiteralPath $errFile) { (Get-Content -LiteralPath $errFile -Raw).Trim() } else { '' }
+                throw "Failed to grant 'Key Vault Secrets User' on secret '$SecretName' to the VM managed identity. ARM error: $armErr"
+            }
+        } finally {
+            if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $bodyTemp) { Remove-Item -LiteralPath $bodyTemp -Force }
+    }
+    return $true
+}
+
+# A freshly-deployed vault has NO data-plane role assignments at all: the
+# template grants only the VM MI per-secret *Key Vault Secrets User*
+# (D-11/D-15), and subscription-level Owner does NOT imply Key Vault
+# data-plane access. RUNBOOK 2.6 (secret rotation) needs write access too,
+# so ensure the caller holds *Key Vault Secrets Officer* on the vault.
+# Idempotent; creating the assignment requires Owner or User Access
+# Administrator (least-privilege role work lives in the operator scripts,
+# D-31).
+function Ensure-OperatorVaultAccess {
+    param(
+        [Parameter(Mandatory)][string] $VaultName,
+        [Parameter(Mandatory)][string] $ResourceGroup,
+        [Parameter(Mandatory)][string] $SubscriptionId
+    )
+    $kvScope = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup/providers/Microsoft.KeyVault/vaults/$VaultName"
+
+    $callerOid = & az ad signed-in-user show --query id -o tsv 2>$null
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$callerOid")) {
+        throw @"
+Could not resolve the signed-in user's object ID ('az ad signed-in-user show' failed).
+This script expects an interactive 'az login' as a user principal. If you are signed
+in as a service principal, grant access manually:
+  az role assignment create --role "Key Vault Secrets Officer" --assignee-object-id <your-oid> --assignee-principal-type ServicePrincipal --scope $kvScope
+"@
+    }
+    $callerOid = "$callerOid".Trim()
+
+    $listArgs = @('role', 'assignment', 'list', '--scope', $kvScope,
+                  '--assignee', $callerOid,
+                  '--query', "[?roleDefinitionName=='Key Vault Secrets Officer'].id", '-o', 'tsv')
+    if ($Subscription) { $listArgs += @('--subscription', $Subscription) }
     $existing = & az @listArgs 2>$null
     if ($LASTEXITCODE -eq 0) {
         $ids = @($existing | ForEach-Object { ("$_").Trim() } | Where-Object { $_ })
-        if ($ids -contains $VmPrincipalId) { return $false }
+        if ($ids.Count -gt 0) {
+            Write-Ok 'Caller already holds Key Vault Secrets Officer on the vault.'
+            return
+        }
     }
+
     $createArgs = @('role', 'assignment', 'create',
-                    '--scope', $secretId,
-                    '--role', 'Key Vault Secrets User',
-                    '--assignee', $VmPrincipalId,
-                    '--role-definition-id', $script:KeyVaultSecretsUserRole,
+                    '--scope', $kvScope,
+                    '--role', 'Key Vault Secrets Officer',
+                    '--assignee-object-id', $callerOid,
+                    '--assignee-principal-type', 'User',
                     '--output', 'none')
     if ($Subscription) { $createArgs += @('--subscription', $Subscription) }
     & az @createArgs 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to grant 'Key Vault Secrets User' on secret '$SecretName' to the VM managed identity."
+        throw @"
+Failed to assign 'Key Vault Secrets Officer' on vault '$VaultName' to the caller.
+Creating a role assignment requires Owner or User Access Administrator. Ask an
+administrator to run:
+  az role assignment create --role "Key Vault Secrets Officer" --assignee-object-id $callerOid --assignee-principal-type User --scope $kvScope
+"@
     }
-    return $true
+    Write-Ok "Assigned 'Key Vault Secrets Officer' to the caller on '$VaultName'."
+
+    # RBAC propagation is not instant; poll the data plane until it works
+    # (or give up after 90s with guidance).
+    $deadline = (Get-Date).AddSeconds(90)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        $probeArgs = @('keyvault', 'secret', 'list', '--vault-name', $VaultName,
+                       '--query', '[].name', '-o', 'tsv', '--only-show-errors')
+        if ($Subscription) { $probeArgs += @('--subscription', $Subscription) }
+        & az @probeArgs 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        Start-Sleep -Seconds 5
+    }
+    if (-not $ready) {
+        throw "Key Vault data-plane access still not working for the caller after 90s. Verify with: az role assignment list --scope $kvScope"
+    }
+    Write-Ok 'Vault data-plane access verified for the caller.'
+}
+
+# Print a newly created value the moment it is stored (never re-printed on a
+# later run). A failure anywhere after this point cannot then strand a stored
+# secret with no off-platform copy.
+$script:NewSecretWarningShown = $false
+function Write-NewSecret {
+    param(
+        [Parameter(Mandatory)][string] $Name,
+        [Parameter(Mandatory)][string] $Value
+    )
+    if (-not $script:NewSecretWarningShown) {
+        $script:NewSecretWarningShown = $true
+        Write-Host ''
+        Write-Host '  Values created by THIS run are printed below as they are stored.' -ForegroundColor Yellow
+        Write-Host '  COPY THEM INTO YOUR PASSWORD MANAGER NOW. Key Vault loss = secret' -ForegroundColor Yellow
+        Write-Host '  loss, and this is the only off-platform copy that exists (RUNBOOK 1.2).' -ForegroundColor Yellow
+        Write-Host ''
+    }
+    Write-Host ('    {0,-24} = {1}' -f $Name, $Value) -ForegroundColor Cyan
 }
 
 # Cryptographically secure random string (>= 256 bits), URL-safe (base64url,
@@ -238,8 +404,11 @@ function New-RandomSecret {
 # resource group avoids depending on the suffix or on Bicep outputs.
 # ---------------------------------------------------------------------------
 Write-Step 'Discovering deployed resources'
-$kvNames       = Get-RgResourceNames -ResourceGroup $ResourceGroup -Type 'Microsoft.KeyVault/vaults'
-$foundryNames  = Get-RgResourceNames -ResourceGroup $ResourceGroup -Type 'Microsoft.CognitiveServices/accounts'
+# NOTE: the @() wrappers are load-bearing — a function returning a
+# one-element array hands back a SCALAR (PowerShell pipeline unrolling), and
+# .Count on a scalar throws under Set-StrictMode (found via live run).
+$kvNames       = @(Get-RgResourceNames -ResourceGroup $ResourceGroup -Type 'Microsoft.KeyVault/vaults')
+$foundryNames  = @(Get-RgResourceNames -ResourceGroup $ResourceGroup -Type 'Microsoft.CognitiveServices/accounts')
 
 if ($kvNames.Count -ne 1) {
     throw "Expected exactly one Key Vault in '$ResourceGroup' (found $($kvNames.Count)). Run 'deploy-azure.ps1 -Action apply' first."
@@ -252,6 +421,17 @@ $kvName          = $kvNames[0]
 $foundryAccount  = $foundryNames[0]
 Write-Ok "Key Vault       : $kvName"
 Write-Ok "Foundry account : $foundryAccount"
+
+# ---------------------------------------------------------------------------
+# 0. The caller must be able to write secrets to the vault before anything
+#    else can happen (see Ensure-OperatorVaultAccess above).
+# ---------------------------------------------------------------------------
+Write-Step 'Ensuring operator access to the vault'
+$subscriptionId = & az account show --query id -o tsv 2>$null
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace("$subscriptionId")) {
+    throw 'Could not resolve the current subscription id (''az account show'' failed).'
+}
+Ensure-OperatorVaultAccess -VaultName $kvName -ResourceGroup $ResourceGroup -SubscriptionId "$subscriptionId".Trim()
 
 # ---------------------------------------------------------------------------
 # 1. The three ARTEX app secrets — generated ONLY where absent (never
@@ -267,6 +447,7 @@ foreach ($name in @('artex-pg-password', 'artex-runner-token', 'artex-secret-key
     $value = New-RandomSecret
     Set-KvSecret -VaultName $kvName -SecretName $name -Value $value
     $created += [pscustomobject]@{ Name = $name; Value = $value }
+    Write-NewSecret $name $value
     Write-Ok "$name generated and stored."
 }
 
@@ -282,12 +463,26 @@ if (Test-KvSecretExists -VaultName $kvName -SecretName 'artex-foundry-key') {
     if ($Subscription) { $azArgs += @('--subscription', $Subscription) }
     $keysJson = & az @azArgs 2>$null
     if ($LASTEXITCODE -ne 0) { throw "Failed to list Foundry account keys for '$foundryAccount'." }
-    $keys = ($keysJson -join "`n") | ConvertFrom-Json
-    if (-not $keys -or @($keys).Count -lt 1) { throw "Foundry account '$foundryAccount' returned no keys." }
-    $keyValue = @($keys)[0].value
-    if ([string]::IsNullOrWhiteSpace($keyValue)) { throw 'Foundry key value was empty.' }
+    $keysObj = ($keysJson -join "`n") | ConvertFrom-Json
+    if (-not $keysObj) { throw "Foundry account '$foundryAccount' returned no keys." }
+    # Two shapes in the wild:
+    #   current az CLI: {"key1": "<value>", "key2": "<value>"}
+    #   legacy az CLI:  [{"keyName": "key1", "value": "<value>", ...}]
+    $keyValue = $null
+    if ($keysObj -isnot [System.Array] -and $keysObj.PSObject.Properties['key1']) {
+        $keyValue = [string]$keysObj.key1
+    } else {
+        $keyList = @($keysObj)
+        if ($keyList.Count -ge 1 -and $keyList[0].PSObject.Properties['value']) {
+            $keyValue = [string]$keyList[0].value
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($keyValue)) {
+        throw "Unrecognised key-list shape from 'az cognitiveservices account keys list' for '$foundryAccount' (or the key value was empty)."
+    }
     Set-KvSecret -VaultName $kvName -SecretName 'artex-foundry-key' -Value $keyValue
     $created += [pscustomobject]@{ Name = 'artex-foundry-key'; Value = $keyValue }
+    Write-NewSecret 'artex-foundry-key' $keyValue
     Write-Ok 'artex-foundry-key fetched and stored.'
 }
 
@@ -369,15 +564,7 @@ if ($granted -eq 0) {
 # ---------------------------------------------------------------------------
 Write-Step 'Done'
 if ($created.Count -gt 0) {
-    Write-Host ''
-    Write-Host '  The values below were created by THIS run. COPY THEM INTO YOUR' -ForegroundColor Yellow
-    Write-Host '  PASSWORD MANAGER NOW. Key Vault loss = secret loss, and this is the' -ForegroundColor Yellow
-    Write-Host '  only off-platform copy that exists (RUNBOOK 1.2).' -ForegroundColor Yellow
-    Write-Host ''
-    foreach ($item in $created) {
-        Write-Host ('    {0,-24} = {1}' -f $item.Name, $item.Value) -ForegroundColor Cyan
-    }
-    Write-Host ''
+    Write-Ok "Created $($created.Count) new value(s) — printed above as they were stored. Copy them into your password manager now."
 } else {
     Write-Ok 'All secrets already existed — nothing new to copy.'
 }

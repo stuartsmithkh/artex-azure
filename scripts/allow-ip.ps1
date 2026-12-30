@@ -185,7 +185,9 @@ function Remove-NsgRule {
 # invocation so leftovers are always visible).
 function Show-TmpSshRules {
     Write-Step 'Currently open tmp-ssh-* rules'
-    $rules = Get-TmpSshRules
+    # @() is load-bearing: one rule comes back as a scalar, and .Count on a
+    # scalar throws under Set-StrictMode.
+    $rules = @(Get-TmpSshRules)
     if ($rules.Count -eq 0) {
         Write-Ok 'No temporary SSH rules are open (NSG is closed to the internet for SSH).'
         return
