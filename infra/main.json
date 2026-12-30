@@ -1,0 +1,491 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "15991021346732025317"
+    }
+  },
+  "parameters": {
+    "prefix": {
+      "type": "string",
+      "defaultValue": "artex",
+      "metadata": {
+        "description": "Name prefix all resources derive from (D-06). Defaults to 'artex' so the Deploy-to-Azure portal form (D-30) needs no input here; scripts/deploy-azure.ps1 still takes it from main.bicepparam."
+      }
+    },
+    "resourceSuffix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 15,
+      "metadata": {
+        "description": "Short suffix appended to the globally-scoped resource names (storage, Key Vault, Foundry) so they are operator-known and reproducible (D-28). Lowercase alphanumeric, 1-15 chars: the length is enforced here, and the character set is validated by scripts/deploy-azure.ps1 and by Azure at deploy time (Bicep has no regex parameter decorator). These Azure names are GLOBAL, so the suffix must be unique across Azure; the operator chooses it and keeps it stable across redeploys (idempotency). Not a secret — but never a fixed shared value: set your own in main.bicepparam."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "swedencentral",
+      "metadata": {
+        "description": "Azure region (D-06, default swedencentral)."
+      }
+    },
+    "vmSize": {
+      "type": "string",
+      "defaultValue": "Standard_D4s_v5",
+      "metadata": {
+        "description": "VM size (D-12)."
+      }
+    },
+    "osDiskSizeGb": {
+      "type": "int",
+      "defaultValue": 128,
+      "minValue": 128,
+      "metadata": {
+        "description": "OS disk size in GB (ARCHITECTURE: 128 GB StandardSSD_LRS)."
+      }
+    },
+    "dataDiskSizeGb": {
+      "type": "int",
+      "defaultValue": 256,
+      "minValue": 64,
+      "metadata": {
+        "description": "Data disk size in GB (D-09: 256 GB Premium_LRS, growable online)."
+      }
+    },
+    "imagePublisher": {
+      "type": "string",
+      "defaultValue": "Canonical"
+    },
+    "imageOffer": {
+      "type": "string",
+      "defaultValue": "ubuntu-24_04-lts"
+    },
+    "imageSku": {
+      "type": "string",
+      "defaultValue": "server"
+    },
+    "imageVersion": {
+      "type": "string",
+      "defaultValue": "24.04.202612220",
+      "metadata": {
+        "description": "Image version, pinned (D-32). Bump deliberately; do not revert to \"latest\" — a floating version breaks redeploys and reproducibility."
+      }
+    },
+    "foundryModelName": {
+      "type": "string",
+      "defaultValue": "gpt-6-luna"
+    },
+    "foundryModelVersion": {
+      "type": "string",
+      "defaultValue": "2026-09-22"
+    },
+    "foundryModelFormat": {
+      "type": "string",
+      "defaultValue": "OpenAI"
+    },
+    "foundrySku": {
+      "type": "string",
+      "defaultValue": "DataZoneStandard"
+    },
+    "foundryCapacity": {
+      "type": "int",
+      "defaultValue": 550,
+      "metadata": {
+        "description": "Deployment capacity = TPM rate limit (D-27c: N = N x 1k TPM). Default 550 (550k TPM) per D-41; the original 50 (50k TPM) was exhausted within seconds of the first live task."
+      }
+    },
+    "adminUsername": {
+      "type": "string",
+      "defaultValue": "artex",
+      "metadata": {
+        "description": "VM admin username (SSH user). CONSTRAINT: this default must stay \"artex\", because infra/cloud-init.yml hardcodes it (AllowUsers, the sudoers drop-in, /srv/artex ownership) and every VM-side script assumes it, because cloud-init is embedded verbatim and cannot be templated. Changing this value requires editing cloud-init.yml and scripts/ to match."
+      }
+    },
+    "sshPublicKey": {
+      "type": "string",
+      "maxLength": 8192,
+      "metadata": {
+        "description": "Operator SSH public key (WALA-injected). REQUIRED — no default, never committed (D-06)."
+      }
+    }
+  },
+  "variables": {
+    "$fxv#0": "#cloud-config\n# =============================================================================\n# ARTEX-on-Azure — VM first-boot provisioning (infra/cloud-init.yml).\n#\n# Implements every hardening step in docs/SECURITY.md -> \"VM hardening\"\n# (items 1-11) and the decisions D-17, D-21, D-25c, D-26b, D-26f in\n# docs/DECISIONS.md. Loaded by infra/main.bicep via loadTextContent() and\n# injected as the VM customData.\n#\n# cloud-init runs ONCE (first boot). Anything that must survive reboots or a\n# Docker restart is installed here as a reusable script plus a systemd unit\n# (artex-imds-isolation) — see item 11. Bicep re-apply does NOT re-run\n# cloud-init, so that unit is the only durable mechanism for the IMDS drops.\n#\n# Secrets: none. This file contains no key material. The operator SSH public\n# key is injected by the platform via osProfile (WALA), never here.\n# =============================================================================\n\nhostname: artex-vm\npreserve_hostname: false\n\n# ---------------------------------------------------------------------------\n# Base packages (SECURITY.md items 3-4). Docker Engine + compose plugin and\n# the Azure CLI are installed from their vendor repos in runcmd below (they\n# need a GPG keyring + sources.list entry first).\n# ---------------------------------------------------------------------------\npackage_update: true\npackages:\n  - apt-transport-https\n  - ca-certificates\n  - curl\n  - gnupg\n  - lsb-release\n  - ufw\n  - fail2ban\n  - unattended-upgrades\n  - needrestart\n  - jq\n\n# ---------------------------------------------------------------------------\n# Files. All writes are idempotent (overwritten on first boot; the IMDS unit\n# re-asserts its drops on every later boot — D-17).\n# ---------------------------------------------------------------------------\nwrite_files:\n\n  # --- IMDS / host-agent isolation for Docker bridges (items 6, 11; D-17, D-21)\n  # Reusable script, also invoked by artex-imds-isolation.service at every boot.\n  - path: /usr/local/sbin/artex-imds-isolation.sh\n    permissions: '0755'\n    owner: root:root\n    content: |\n      #!/usr/bin/env bash\n      # Re-asserts isolation of Docker bridge networks from the Azure Instance\n      # Metadata Service (IMDS) and the Azure host-agent / WSDAT endpoint.\n      #\n      # ARTEX runs untrusted per-task scan containers. Without these drops a\n      # compromised container could reach 169.254.169.254 (IMDS -> VM managed\n      # identity -> Key Vault / storage) or 168.63.129.16 (host agent). This is\n      # the single most important hardening step (SECURITY.md \"Container\n      # isolation and IMDS\").\n      #\n      # Scope: drops are limited to traffic originating from Docker bridges so\n      # host-originated traffic to these endpoints (VM agent, backup.sh,\n      # bootstrap) keeps working (D-21). Rules live in DOCKER-USER, which Docker\n      # never rewrites, and are re-asserted at every boot by the\n      # artex-imds-isolation systemd unit (D-17). Idempotent; iptables-nft\n      # compatible (Ubuntu 24.04).\n      set -euo pipefail\n\n      IMDS=\"169.254.169.254\"\n      AGENT=\"168.63.129.16\"\n\n      # Docker creates DOCKER-USER on first start; create it here as a fallback\n      # so the rules exist even if this runs before Docker. Docker preserves\n      # (never flushes) DOCKER-USER across restarts, so these rules persist.\n      iptables -N DOCKER-USER 2>/dev/null || true\n\n      # add_drop <match-args...> — insert a DROP rule only if not already present.\n      add_drop() {\n        if ! iptables -C DOCKER-USER \"$@\" -j DROP 2>/dev/null; then\n          iptables -I DOCKER-USER \"$@\" -j DROP\n        fi\n      }\n\n      # add_drop_optional — like add_drop, but tolerates a backend that rejects the\n      # rule (logs a warning and continues). Used only for the interface-wildcard\n      # rules below: whether iptables-nft accepts `-i br-*` is not guaranteed by\n      # any documentation, and these rules are belt-and-braces — the source-subnet\n      # rules further down are the load-bearing protection and are always strict.\n      add_drop_optional() {\n        if ! iptables -C DOCKER-USER \"$@\" -j DROP 2>/dev/null; then\n          if ! iptables -I DOCKER-USER \"$@\" -j DROP 2>/dev/null; then\n            echo \"artex-imds-isolation: WARNING: backend rejected 'iptables -I DOCKER-USER $* -j DROP' (interface-wildcard rules are optional; subnet rules still apply)\" >&2\n          fi\n        fi\n      }\n\n      # 1) Interface-scoped (optional, defence in depth): any packet entering via\n      #    a Docker bridge interface. docker0 is the default bridge; br-* are\n      #    user-defined (compose) networks. nftables itself supports '*' in\n      #    interface names, but the iptables-nft translation of '-i br-*' is not\n      #    documented as stable, so failures here warn instead of aborting.\n      for iface in docker0 'br-*'; do\n        add_drop_optional -i \"$iface\" -d \"$IMDS\"\n        add_drop_optional -i \"$iface\" -d \"$AGENT\"\n      done\n\n      # 2) Source-scoped (the load-bearing rules): Docker's default address pools.\n      #    docker0 = 172.17.0.0/16; user-defined networks increment upward from\n      #    172.18.0.0/16 (default pool runs to 172.31.0.0/16). Exact CIDR matches\n      #    are universally supported; a failure here aborts the script (set -e).\n      for subnet in \\\n        172.17.0.0/16 172.18.0.0/16 172.19.0.0/16 172.20.0.0/16 \\\n        172.21.0.0/16 172.22.0.0/16 172.23.0.0/16 172.24.0.0/16 \\\n        172.25.0.0/16 172.26.0.0/16 172.27.0.0/16 172.28.0.0/16 \\\n        172.29.0.0/16 172.30.0.0/16 172.31.0.0/16; do\n        add_drop -s \"$subnet\" -d \"$IMDS\"\n        add_drop -s \"$subnet\" -d \"$AGENT\"\n      done\n\n      echo \"artex-imds-isolation: DOCKER-USER drops in place:\"\n      iptables -L DOCKER-USER -n -v --line-numbers\n\n  # --- systemd oneshot that re-asserts the drops on every boot (item 11, D-17)\n  - path: /etc/systemd/system/artex-imds-isolation.service\n    permissions: '0644'\n    owner: root:root\n    content: |\n      [Unit]\n      Description=ARTEX: re-assert Docker bridge IMDS / host-agent isolation (D-17)\n      Documentation=file:/usr/local/sbin/artex-imds-isolation.sh\n      After=network-online.target docker.service\n      Wants=network-online.target\n\n      [Service]\n      Type=oneshot\n      ExecStart=/usr/local/sbin/artex-imds-isolation.sh\n      RemainAfterExit=yes\n      StandardOutput=journal\n      StandardError=journal\n\n      [Install]\n      WantedBy=multi-user.target\n\n  # --- SSH hardening (item 2; D-25)\n  # Read via the `Include /etc/ssh/sshd_config.d/*.conf` line present at the top\n  # of the stock sshd_config; sshd is first-match-wins, so this drop-in takes\n  # precedence over anything later in the main file.\n  - path: /etc/ssh/sshd_config.d/50-artex-hardening.conf\n    permissions: '0644'\n    owner: root:root\n    content: |\n      # ARTEX hardening (docs/SECURITY.md item 2). Managed by cloud-init.\n      PasswordAuthentication no\n      PermitRootLogin no\n      AllowUsers artex\n      MaxAuthTries 3\n      AllowAgentForwarding no\n      X11Forwarding no\n      PermitEmptyPasswords no\n      # TCP forwarding is deliberately NOT disabled: the operator reaches the\n      # console with `ssh -L 8787:127.0.0.1:8787 artex@<vm-ip>` (RUNBOOK 1.4).\n\n  # --- Passwordless sudo for the admin account (item 1; D-25)\n  # The account itself is created by the platform (osProfile.adminUsername +\n  # WALA key injection); this drop-in guarantees passwordless sudo regardless of\n  # image defaults.\n  - path: /etc/sudoers.d/90-artex-admin\n    permissions: '0440'\n    owner: root:root\n    content: |\n      artex ALL=(ALL) NOPASSWD:ALL\n\n  # --- Docker daemon backstop (items 9, 10)\n  # ARTEX's own compose sets json-file 10m x 3 via a shared logging anchor\n  # (verified against upstream release 0.7.2); this daemon-wide default is a\n  # backstop in case a future compose file drops it. IPv6 is disabled so the\n  # IPv4-only IMDS isolation has no second protocol path of its own.\n  - path: /etc/docker/daemon.json\n    permissions: '0644'\n    owner: root:root\n    content: |\n      {\n        \"ipv6\": false,\n        \"ip6tables\": true,\n        \"log-driver\": \"json-file\",\n        \"log-opts\": {\n          \"max-size\": \"10m\",\n          \"max-file\": \"3\"\n        }\n      }\n\n  # --- sysctl hardening (item 7)\n  - path: /etc/sysctl.d/99-artex-hardening.conf\n    permissions: '0644'\n    owner: root:root\n    content: |\n      # ARTEX hardening (docs/SECURITY.md item 7). Managed by cloud-init.\n      # Strict reverse-path filtering, SYN cookies, martian logging.\n      net.ipv4.conf.all.rp_filter = 1\n      net.ipv4.conf.default.rp_filter = 1\n      net.ipv4.tcp_syncookies = 1\n      net.ipv4.conf.all.log_martians = 1\n      net.ipv4.conf.default.log_martians = 1\n      # Ignore ICMP redirects / bogus broadcasts; no source routing or relays.\n      net.ipv4.conf.all.accept_redirects = 0\n      net.ipv4.conf.default.accept_redirects = 0\n      net.ipv4.conf.all.send_redirects = 0\n      net.ipv4.conf.all.accept_source_route = 0\n      net.ipv4.conf.default.accept_source_route = 0\n      net.ipv4.icmp_echo_ignore_broadcasts = 1\n      net.ipv4.conf.all.bootp_relay = 0\n      net.ipv4.conf.all.mc_forwarding = 0\n      net.ipv6.conf.all.accept_redirects = 0\n      net.ipv6.conf.default.accept_redirects = 0\n\n  # --- Data-disk mount script (item 5)\n  # Formats the data disk ONLY if it carries no filesystem signature, then\n  # mounts it at /srv/artex via an fstab entry written by UUID. Idempotent.\n  - path: /usr/local/sbin/artex-datadisk-mount.sh\n    permissions: '0755'\n    owner: root:root\n    content: |\n      #!/usr/bin/env bash\n      # Format (only if unformatted) and mount the ARTEX data disk at /srv/artex.\n      # Idempotent: safe to re-run. fstab entry is written by UUID (item 5).\n      set -euo pipefail\n\n      MOUNT_POINT=/srv/artex\n      FSTAB_MARKER=\"# artex-data-disk\"\n\n      # Identify the data disk. Prefer the Azure udev symlink (the bicep attaches\n      # the data disk at LUN 0); fall back to \"the only whole disk with no\n      # partition table\" — the OS disk always carries sda1/sda15, so it is\n      # excluded automatically.\n      DATA_DISK=\"\"\n      if [ -e /dev/disk/azure/scsi1/lun0 ]; then\n        DATA_DISK=$(readlink -f /dev/disk/azure/scsi1/lun0)\n      else\n        for d in $(lsblk -dnpo NAME,TYPE | awk '$2==\"disk\"{print $1}'); do\n          if [ -z \"$(lsblk -npo NAME \"$d\" | tail -n +2)\" ]; then\n            DATA_DISK=\"$d\"\n            break\n          fi\n        done\n      fi\n\n      if [ -z \"$DATA_DISK\" ]; then\n        echo \"artex-datadisk-mount: no data disk found; skipping\" >&2\n        exit 0\n      fi\n\n      mkdir -p \"$MOUNT_POINT\"\n\n      # Format only when the disk carries no filesystem signature (item 5).\n      if ! blkid \"$DATA_DISK\" >/dev/null 2>&1; then\n        echo \"artex-datadisk-mount: formatting $DATA_DISK as ext4\"\n        mkfs.ext4 \"$DATA_DISK\"\n      fi\n\n      UUID=$(blkid -s UUID -o value \"$DATA_DISK\")\n      if [ -z \"$UUID\" ]; then\n        echo \"artex-datadisk-mount: could not read UUID of $DATA_DISK\" >&2\n        exit 1\n      fi\n\n      # fstab entry by UUID, added once (item 5). nofail keeps boot resilient.\n      if ! grep -q \"$FSTAB_MARKER\" /etc/fstab; then\n        {\n          echo \"$FSTAB_MARKER\"\n          echo \"UUID=$UUID  $MOUNT_POINT  ext4  defaults,nofail  0  2\"\n        } >> /etc/fstab\n      fi\n\n      mount -a\n      # Give the admin account ownership of the mount point so day-to-day work\n      # under /srv/artex does not need sudo for the top-level directory.\n      chown artex:artex \"$MOUNT_POINT\" 2>/dev/null || true\n\n      echo \"artex-datadisk-mount: $MOUNT_POINT mounted from UUID=$UUID\"\n      df -h \"$MOUNT_POINT\"\n\n# ---------------------------------------------------------------------------\n# First-boot commands (run as root after write_files). Order matters — see the\n# comments, especially the ufw sequence (D-25c).\n# ---------------------------------------------------------------------------\nruncmd:\n  # --- Docker Engine + compose plugin from Docker's official repo (item 3).\n  - install -m 0755 -d /etc/apt/keyrings\n  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\n  - chmod a+r /etc/apt/keyrings/docker.asc\n  - 'echo \"deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable\" > /etc/apt/sources.list.d/docker.list'\n  - apt-get update -y\n  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin\n\n  # --- Azure CLI from Microsoft's repo (item 3): needed on the VM for\n  # MI-authenticated blob uploads in backup.sh (no shared keys anywhere).\n  - curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | tee /etc/apt/keyrings/microsoft-prod.gpg > /dev/null\n  - 'echo \"deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/repos/azure-cli/ noble main\" > /etc/apt/sources.list.d/azure-cli.list'\n  - apt-get update -y\n  - DEBIAN_FRONTEND=noninteractive apt-get install -y azure-cli\n\n  # --- Docker: enable + start now so daemon.json (written above) is read.\n  - systemctl enable --now docker\n\n  # --- SSH hardening (item 2): restart sshd to pick up the drop-in. Safe at\n  # first boot — no operator session exists yet.\n  - systemctl restart ssh\n\n  # --- ufw (item 8; D-25c, D-26b, D-26f). Order matters: add the allow rules\n  # BEFORE enabling default-deny, or first boot cuts SSH (D-25c).\n  - sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY=\"ACCEPT\"/' /etc/default/ufw\n  - ufw default deny incoming\n  - ufw default allow outgoing\n  - ufw allow 22/tcp\n  - ufw allow from 168.63.129.0/24 to any\n  - ufw --force enable\n\n  # --- fail2ban (item 4): the stock config jails sshd; just make sure it runs.\n  - systemctl enable --now fail2ban\n\n  # --- unattended-upgrades (item 4): enable the automatic timers.\n  - dpkg-reconfigure -f noninteractive unattended-upgrades || true\n  - systemctl enable apt-daily.timer apt-daily-upgrade.timer || true\n\n  # --- needrestart non-interactive (item 4).\n  - printf 'needrestart needrestart/daemon_mode select daemon\\n' | debconf-set-selections || true\n  - dpkg-reconfigure -f noninteractive needrestart || true\n\n  # --- sysctl hardening (item 7).\n  - sysctl --system\n\n  # --- Data disk (item 5): format if unformatted, mount by UUID at /srv/artex.\n  - /usr/local/sbin/artex-datadisk-mount.sh\n\n  # --- IMDS isolation (items 6, 11; D-17): enable the boot unit and assert the\n  # drops now. The unit re-asserts them on every boot; deploy.sh verifies them.\n  - systemctl daemon-reload\n  - systemctl enable --now artex-imds-isolation.service\n",
+    "tags": {
+      "project": "artex",
+      "managed-by": "bicep"
+    },
+    "storageName": "[format('{0}st{1}', parameters('prefix'), parameters('resourceSuffix'))]",
+    "foundryName": "[format('{0}ai{1}', parameters('prefix'), parameters('resourceSuffix'))]",
+    "kvName": "[format('{0}-kv-{1}', parameters('prefix'), parameters('resourceSuffix'))]",
+    "vnetName": "[format('{0}-vnet', parameters('prefix'))]",
+    "subnetName": "[format('{0}-subnet', parameters('prefix'))]",
+    "nsgName": "[format('{0}-nsg', parameters('prefix'))]",
+    "pipName": "[format('{0}-pip', parameters('prefix'))]",
+    "nicName": "[format('{0}-nic', parameters('prefix'))]",
+    "vmName": "[format('{0}-vm', parameters('prefix'))]",
+    "osDiskName": "[format('{0}-osdisk', parameters('prefix'))]",
+    "dataDiskName": "[format('{0}-datadisk', parameters('prefix'))]",
+    "backupContainerName": "artex-backups",
+    "backupWriterRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7d9f8a2e-4b6c-4e1a-9c3d-5f8e2a6b9c10')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-01-01",
+      "name": "[variables('nsgName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups/securityRules",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', variables('nsgName'), 'allow-azure-fabric-inbound')]",
+      "properties": {
+        "priority": 100,
+        "direction": "Inbound",
+        "access": "Allow",
+        "protocol": "*",
+        "sourcePortRange": "*",
+        "sourceAddressPrefix": "168.63.129.0/24",
+        "destinationPortRange": "*",
+        "destinationAddressPrefix": "*"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-01-01",
+      "name": "[variables('vnetName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.0.0.0/16"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', variables('vnetName'), variables('subnetName'))]",
+      "properties": {
+        "addressPrefix": "10.0.0.0/24",
+        "networkSecurityGroup": {
+          "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+        },
+        "privateEndpointNetworkPolicies": "Disabled",
+        "privateLinkServiceNetworkPolicies": "Enabled"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-01-01",
+      "name": "[variables('pipName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "publicIPAddressVersion": "IPv4"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-01-01",
+      "name": "[variables('nicName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), variables('subnetName'))]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName'))]"
+              },
+              "primary": true
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), variables('subnetName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/disks",
+      "apiVersion": "2024-03-02",
+      "name": "[variables('dataDiskName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Premium_LRS"
+      },
+      "properties": {
+        "creationData": {
+          "createOption": "Empty"
+        },
+        "diskSizeGB": "[parameters('dataDiskSizeGb')]",
+        "hyperVGeneration": "V2"
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('vmName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('vmSize')]"
+        },
+        "storageProfile": {
+          "imageReference": {
+            "publisher": "[parameters('imagePublisher')]",
+            "offer": "[parameters('imageOffer')]",
+            "sku": "[parameters('imageSku')]",
+            "version": "[parameters('imageVersion')]"
+          },
+          "osDisk": {
+            "name": "[variables('osDiskName')]",
+            "createOption": "FromImage",
+            "caching": "ReadWrite",
+            "diskSizeGB": "[parameters('osDiskSizeGb')]",
+            "managedDisk": {
+              "storageAccountType": "StandardSSD_LRS"
+            }
+          },
+          "dataDisks": [
+            {
+              "name": "[variables('dataDiskName')]",
+              "caching": "ReadWrite",
+              "createOption": "Attach",
+              "managedDisk": {
+                "id": "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]"
+              },
+              "diskSizeGB": "[parameters('dataDiskSizeGb')]",
+              "lun": 0
+            }
+          ]
+        },
+        "osProfile": {
+          "computerName": "[variables('vmName')]",
+          "adminUsername": "[parameters('adminUsername')]",
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "provisionVMAgent": true,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "path": "[format('/home/{0}/.ssh/authorized_keys', parameters('adminUsername'))]",
+                  "keyData": "[parameters('sshPublicKey')]"
+                }
+              ]
+            }
+          },
+          "customData": "[base64(variables('$fxv#0'))]"
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]",
+              "properties": {
+                "primary": true
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]",
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('kvName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "tenantId": "[tenant().tenantId]",
+        "enableRbacAuthorization": true,
+        "enabledForDeployment": false,
+        "enabledForDiskEncryption": false,
+        "enabledForTemplateDeployment": false,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 90,
+        "enablePurgeProtection": true,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "[variables('storageName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "StorageV2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "properties": {
+        "allowBlobPublicAccess": false,
+        "minimumTlsVersion": "TLS1_2",
+        "allowSharedKeyAccess": false,
+        "supportsHttpsTrafficOnly": true
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}', variables('storageName'), 'default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}/{2}', variables('storageName'), 'default', variables('backupContainerName'))]",
+      "properties": {
+        "publicAccess": "None",
+        "immutableStorageWithVersioning": {
+          "enabled": false
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageName'), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/managementPolicies",
+      "apiVersion": "2025-06-01",
+      "name": "[format('{0}/{1}', variables('storageName'), 'default')]",
+      "properties": {
+        "policy": {
+          "rules": [
+            {
+              "enabled": true,
+              "name": "expire-backups-after-14-days",
+              "type": "Lifecycle",
+              "definition": {
+                "actions": {
+                  "baseBlob": {
+                    "delete": {
+                      "daysAfterModificationGreaterThan": 14
+                    }
+                  }
+                },
+                "filters": {
+                  "blobTypes": [
+                    "blockBlob"
+                  ],
+                  "prefixMatch": [
+                    "artex-db/"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts",
+      "apiVersion": "2025-06-01",
+      "name": "[variables('foundryName')]",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": "[variables('tags')]",
+      "kind": "AIServices",
+      "sku": {
+        "name": "S0"
+      },
+      "properties": {
+        "disableLocalAuth": false,
+        "publicNetworkAccess": "Enabled",
+        "allowProjectManagement": true,
+        "customSubDomainName": "[variables('foundryName')]"
+      }
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts/projects",
+      "apiVersion": "2025-06-01",
+      "name": "[format('{0}/{1}', variables('foundryName'), 'artex')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "displayName": "ARTEX",
+        "description": "ARTEX workspace (UI only — the model deployment is account-level, D-20)."
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('foundryName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "[format('{0}/{1}', variables('foundryName'), parameters('foundryModelName'))]",
+      "sku": {
+        "name": "[parameters('foundrySku')]",
+        "capacity": "[parameters('foundryCapacity')]"
+      },
+      "properties": {
+        "model": {
+          "name": "[parameters('foundryModelName')]",
+          "format": "[parameters('foundryModelFormat')]",
+          "version": "[parameters('foundryModelVersion')]"
+        },
+        "raiPolicyName": "Microsoft.DefaultV2",
+        "versionUpgradeOption": "OnceNewDefaultVersionAvailable"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('foundryName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('storageName'), 'default', variables('backupContainerName'))]",
+      "name": "[guid(resourceId('Microsoft.Compute/virtualMachines', variables('vmName')), variables('backupWriterRoleId'), variables('backupContainerName'))]",
+      "properties": {
+        "roleDefinitionId": "[variables('backupWriterRoleId')]",
+        "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines', variables('vmName')), '2024-03-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('storageName'), 'default', variables('backupContainerName'))]",
+        "[resourceId('Microsoft.Compute/virtualMachines', variables('vmName'))]"
+      ]
+    }
+  ]
+}

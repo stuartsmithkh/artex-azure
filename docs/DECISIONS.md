@@ -1167,3 +1167,82 @@ unset and switch the profile to `/v1/responses` — the engine builds providers 
 
 **Applied to:** `docs/RUNBOOK.md` (§1.7, new), `docs/DECISIONS.md` (this entry),
 `AGENTS.md` / `README.md` / `CONTRIBUTING.md` (decision count).
+
+## D-43 — Commit `infra/main.json` and point the portal button at the raw URL (supersedes D-30's mechanism)
+
+**Context.** The repository was flipped to public, and the README "Deploy to
+Azure" button then failed with: *"There was an error downloading the template
+from URI 'https://github.com/stuartsmithkh/artex-azure/releases/download/template/main.json'. Ensure that the template is publicly accessible and that
+the publisher has enabled CORS policy on the endpoint…"*. D-30 anticipated
+exactly this: its "Known risk / fallback" paragraph noted the portal must follow
+the GitHub release-download redirect (302 → signed asset URL) when fetching
+anonymously, and that if that fetch ever fails the fallback is to publish the
+JSON at a `raw.githubusercontent.com` path and "record a superseding entry if
+that fallback is ever needed." **This is that superseding entry.**
+
+**Verified facts** (after the repository went public):
+- The `template` release is public, not a draft/prerelease; the `main.json`
+  asset exists and a plain **server-side** `curl` of the release URL succeeds
+  (302 → 200). So this is **not** an auth or visibility problem.
+- The Azure Portal fetches the template **from the visitor's browser**
+  (client-side), so the fetch is CORS-enforced. The release-download URL
+  302-redirects to a signed `release-assets.githubusercontent.com` blob URL that
+  returns **no** `Access-Control-Allow-Origin` header and sets
+  `Content-Disposition: attachment`; the browser blocks the cross-origin read.
+  That is the CORS error the operator saw.
+- `raw.githubusercontent.com` **does** serve `Access-Control-Allow-Origin: *`,
+  so a browser fetch from there succeeds.
+- `infra/main.json` was **gitignored** (D-30 kept it a disposable build
+  artefact), so its raw URL 404'd.
+- Why it slipped through: all earlier verification used authenticated,
+  **server-side** `gh release download`, which never exercises the browser's
+  CORS path. The button had never been clicked in a browser until the flip.
+
+**Decision.**
+1. **Commit the compiled template.** `infra/main.json` becomes a **tracked**
+   file, regenerated from `infra/main.bicep` and **never hand-edited** — Bicep
+   remains the single source of truth. Its `.gitignore` entry is removed and
+   replaced with a "do not edit by hand" note.
+2. **Point the button at the raw URL.** Both README buttons now encode
+   `https://raw.githubusercontent.com/stuartsmithkh/artex-azure/main/infra/main.json`
+   (branch `main`, the default branch) — the URL the portal can actually fetch
+   cross-origin.
+3. **Keep the rolling release asset as provenance.**
+   `.github/workflows/publish-template.yml` and `scripts/publish-template.ps1`
+   still compile the template and upload it as the `template` release asset
+   (`--clobber`), but that asset is now a **record** of what was published, not
+   the button's source. The workflow additionally **commits** `infra/main.json`
+   back to `main` on every run that changes it, so the raw URL never drifts
+   from Bicep.
+4. **Drift control.** D-30 rejected committing `main.json` (its option (c))
+   citing "build output in git history and a drift risk." That risk is real but
+   now mitigated: the workflow regenerates and commits `infra/main.json` from
+   the pinned Bicep (v0.49.2) whenever `infra/main.bicep` or
+   `infra/cloud-init.yml` changes, so the committed JSON always matches Bicep.
+   The trade — one generated file in git history — is accepted because the
+   alternative (a release-asset URL) simply does not work with the portal
+   button.
+
+**Supersedes:** D-30's *mechanism* (release-asset URL as the button source;
+`main.json` gitignored). D-30 still stands on: compiled ARM JSON is required
+(remote Bicep unsupported), no secrets / no Azure access in CI, the minimal
+two-field form, the honest README scope, and the rolling `template` tag.
+D-41's capacity (550) is unaffected.
+
+**Rejected:** (a) keep the release-asset URL and ask portal users to bypass
+CORS — CORS is a browser-enforced security boundary, not something a deployer
+can or should disable; (b) GitHub Pages for the JSON — a Pages site and build
+to maintain for one file git can track; (c) a public companion repo for the
+JSON — a second repo to keep in sync (D-30 option (a), still rejected);
+(d) an Azure Storage `$web` container — chicken-and-egg for the first deploy
+(D-30 option (b), still rejected); (e) hand-editing `infra/main.json` —
+forbidden; it is regenerated from Bicep.
+
+**Applied to:** `.gitignore` (un-ignore `infra/main.json` + note),
+`README.md` (both button URLs + the D-30/D-43 prose),
+`.github/workflows/publish-template.yml` (compile to `infra/main.json`,
+commit it back, upload the release for provenance),
+`scripts/publish-template.ps1` (compile in place, pin Bicep, upload the
+release, report the raw URL), `docs/RUNBOOK.md` §1.6, `AGENTS.md` (the
+"`main.json` is never committed" audit line), `CONTRIBUTING.md`,
+`docs/ARCHITECTURE.md`, `docs/SECURITY.md`.

@@ -15,8 +15,11 @@ secrets.json
 # in a finally block; ignored here too in case the script is killed mid-run.
 .deploy-*
 
-# Bicep build output — generated ARM, never committed (rebuilt by az bicep build).
-infra/main.json
+# NOTE: infra/main.json is deliberately NOT ignored. It is the compiled ARM
+# template the README "Deploy to Azure" button fetches via raw.githubusercontent.com
+# (release assets lack CORS headers the portal's browser fetch requires — D-43).
+# It is generated from infra/main.bicep and kept current by publish-template.yml /
+# scripts/publish-template.ps1. Do not edit it by hand.
 
 # ── Local tooling / OS noise ───────────────────────────────────────────────
 # Agent working notes / handover files — local only, never part of the repo.

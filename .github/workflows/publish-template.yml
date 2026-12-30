@@ -1,17 +1,23 @@
-# Publishes the compiled ARM template (infra/main.bicep -> main.json) as the
-# asset of a rolling GitHub release tagged `template`, which the README
-# "Deploy to Azure" button consumes (D-30).
+# Publishes the compiled ARM template (infra/main.bicep -> infra/main.json):
+#   1. commits it to the repo, so the README "Deploy to Azure" button can fetch
+#      it from raw.githubusercontent.com (the portal's browser-side fetch needs
+#      CORS headers; release-asset downloads 302 to a signed blob URL that has
+#      none — D-43); and
+#   2. uploads it as the asset of a rolling GitHub release tagged `template`,
+#      kept as a provenance copy of what the button serves (D-30).
 #
 # Scope of this workflow:
 #   - no Azure login, no OIDC, no repository secrets, no subscription access;
 #     `az bicep build` is pure offline compilation.
-#   - the only write is the release asset in this repository (contents: write).
-#   - Bicep remains the single source of truth; main.json is generated, is
-#     gitignored, and is never committed.
+#   - writes: one commit of infra/main.json to this repository, and the release
+#     asset (contents: write).
+#   - Bicep remains the single source of truth; main.json is generated from it.
 #
 # Trigger: any push to main that changes the template's inputs, or manual
 # dispatch. BOTH files are inputs: main.bicep embeds cloud-init.yml via
 # loadTextContent(), so a cloud-init-only change still produces a new template.
+# The bot's own commit touches only infra/main.json, which is NOT in `paths:`
+# below, so it never re-triggers this workflow.
 
 name: publish-template
 
@@ -35,29 +41,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so the commit-back step can rebase onto the latest main.
+          fetch-depth: 0
+          token: ${{ github.token }}
 
       - name: Compile Bicep to ARM JSON
         run: |
-          # Pin Bicep so the release asset's compiler stamp and templateHash are
-          # reproducible across runner-image updates (D-30).
+          # Pin Bicep so the committed template's compiler stamp and
+          # templateHash are reproducible across runner-image updates (D-30).
           az bicep install --version v0.49.2
-          az bicep build --file infra/main.bicep --outfile main.json
+          az bicep build --file infra/main.bicep --outfile infra/main.json
           # Fail loudly on anything that is not a well-formed ARM template.
           python3 - <<'PY'
           import json
-          t = json.load(open('main.json'))
+          t = json.load(open('infra/main.json'))
           assert '$schema' in t, 'missing $schema - not an ARM deployment template'
           assert 'deploymentTemplate.json' in t.get('$schema', ''), t.get('$schema')
           print('resources:', len(t.get('resources', [])))
           print('parameters:', len(t.get('parameters', {})))
           PY
 
-      - name: Publish rolling release 'template'
+      - name: Commit compiled template to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add infra/main.json
+          if git diff --staged --quiet; then
+            echo "infra/main.json is already up to date; nothing to commit."
+            exit 0
+          fi
+          git commit -m "ci: regenerate infra/main.json from main.bicep"
+          # Rebase onto the latest main so the push is a fast-forward even if
+          # main moved while this job ran.
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Publish rolling release 'template' (provenance copy)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view template >/dev/null 2>&1 || \
             gh release create template \
               --title 'ARM template (generated)' \
-              --notes 'Generated from infra/main.bicep by .github/workflows/publish-template.yml. Do not edit - regenerate via the workflow or scripts/publish-template.ps1 (D-30). Consumed by the README Deploy to Azure button.'
-          gh release upload template main.json --clobber
+              --notes 'Provenance copy of infra/main.json, generated from infra/main.bicep by .github/workflows/publish-template.yml. The README Deploy to Azure button fetches the committed infra/main.json via raw.githubusercontent.com (release assets lack the CORS headers the portal needs - D-43); this release is kept as a record of what was published. Do not edit - regenerate via the workflow or scripts/publish-template.ps1.'
+          gh release upload template infra/main.json --clobber

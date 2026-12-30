@@ -2,8 +2,8 @@
 
 <#
 .SYNOPSIS
-    Publish the compiled ARM template as the rolling GitHub release asset
-    consumed by the README "Deploy to Azure" button (D-30).
+    Regenerate the compiled ARM template (infra/main.json) and publish it as
+    the rolling GitHub release asset kept for provenance (D-30, D-43).
 
 .DESCRIPTION
     Human path for the same job .github/workflows/publish-template.yml does
@@ -13,16 +13,19 @@
       1. Verifies az, gh, and git are present and gh is authenticated.
       2. Resolves the repository slug from `git remote get-url origin`
          (or -Repo owner/name).
-      3. Compiles infra/main.bicep -> main.json with `az bicep build`
-         (pure offline compilation - no Azure login, no subscription access)
-         into a temp file, and sanity-checks it is a real ARM template.
+      3. Pins Bicep to v0.49.2 (the CI pin) and compiles infra/main.bicep ->
+         infra/main.json IN PLACE with `az bicep build` (pure offline
+         compilation - no Azure login, no subscription access), then
+         sanity-checks it is a real ARM template.
       4. Creates the rolling release tagged `template` if missing, then
-         uploads main.json with --clobber (idempotent: re-running just
-         replaces the asset).
+         uploads infra/main.json with --clobber (idempotent). This release is
+         a PROVENANCE copy only; the README "Deploy to Azure" button reads the
+         committed infra/main.json from raw.githubusercontent.com (D-43).
 
-    Bicep remains the single source of truth; main.json is generated and is
-    never committed (gitignored). The button URL only resolves for anonymous
-    portal fetches once the repository is PUBLIC.
+    Bicep remains the single source of truth; infra/main.json is generated and
+    is never edited by hand. After this script runs you must commit and push
+    infra/main.json for the button to serve the new template - the release
+    asset alone is not what the button fetches.
 
 .EXAMPLE
     pwsh scripts/publish-template.ps1
@@ -39,6 +42,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+# Must match .github/workflows/publish-template.yml so local regeneration is
+# byte-identical to CI (same compiler stamp and templateHash).
+$BicepVersion = 'v0.49.2'
 
 function Stop-Script([string]$Message) {
     Write-Host "ERROR: $Message" -ForegroundColor Red
@@ -73,52 +80,54 @@ if (-not $Repo) {
 }
 Write-Host "Repository: $Repo"
 
-# ── 3. Compile + sanity-check ────────────────────────────────────────────────
+# ── 3. Compile + sanity-check (in place, committed location) ─────────────────
 $repoRoot = git rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { Stop-Script "Not inside a git repository." }
 $bicepFile = Join-Path $repoRoot 'infra/main.bicep'
+$outFile   = Join-Path $repoRoot 'infra/main.json'
 if (-not (Test-Path $bicepFile)) { Stop-Script "Missing $bicepFile." }
 
-$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("artex-template-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tmpDir | Out-Null
-try {
-    $outFile = Join-Path $tmpDir 'main.json'
-    Write-Host "Compiling $bicepFile ..."
-    & az bicep build --file $bicepFile --outfile $outFile
-    if ($LASTEXITCODE -ne 0) { Stop-Script "'az bicep build' failed (see output above)." }
+Write-Host "Pinning Bicep to $BicepVersion (matches CI) ..."
+& az bicep install --version $BicepVersion
+if ($LASTEXITCODE -ne 0) { Stop-Script "'az bicep install --version $BicepVersion' failed." }
 
-    $tpl = Get-Content $outFile -Raw | ConvertFrom-Json
-    $schemaProp = $tpl.PSObject.Properties['$schema']
-    if (-not $schemaProp -or $schemaProp.Value -notlike '*deploymentTemplate.json*') {
-        Stop-Script "Output does not look like an ARM deployment template ($($schemaProp.Value))."
-    }
-    $resCount = if ($tpl.PSObject.Properties['resources']) { @($tpl.resources).Count } else { 0 }
-    $paramCount = if ($tpl.PSObject.Properties['parameters']) { @($tpl.parameters.PSObject.Properties).Count } else { 0 }
-    Write-Host ("ARM template OK: {0} resources, {1} parameters." -f $resCount, $paramCount)
+Write-Host "Compiling $bicepFile -> $outFile ..."
+& az bicep build --file $bicepFile --outfile $outFile
+if ($LASTEXITCODE -ne 0) { Stop-Script "'az bicep build' failed (see output above)." }
 
-    # ── 4. Rolling release 'template' ────────────────────────────────────────
-    & gh release view template --repo $Repo *> $null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Creating rolling release 'template' ..."
-        & gh release create template --repo $Repo `
-            --title 'ARM template (generated)' `
-            --notes 'Generated from infra/main.bicep by scripts/publish-template.ps1 / .github/workflows/publish-template.yml. Do not edit - regenerate (D-30). Consumed by the README Deploy to Azure button; live once this repository is public.'
-        if ($LASTEXITCODE -ne 0) { Stop-Script "'gh release create' failed." }
-    }
-
-    Write-Host "Uploading main.json (clobber) ..."
-    & gh release upload template $outFile --repo $Repo --clobber
-    if ($LASTEXITCODE -ne 0) { Stop-Script "'gh release upload' failed." }
-
-    $assetUrl = "https://github.com/$Repo/releases/download/template/main.json"
-    Write-Host ""
-    Write-Host "Published: $assetUrl" -ForegroundColor Green
-    Write-Host "Portal button target (URL-encoded):"
-    Write-Host ([uri]::EscapeDataString($assetUrl))
-    Write-Host ""
-    Write-Host "Reminder: the button only works for anonymous portal fetches"
-    Write-Host "once the repository is public (D-30)."
+$tpl = Get-Content $outFile -Raw | ConvertFrom-Json
+$schemaProp = $tpl.PSObject.Properties['$schema']
+if (-not $schemaProp -or $schemaProp.Value -notlike '*deploymentTemplate.json*') {
+    Stop-Script "Output does not look like an ARM deployment template ($($schemaProp.Value))."
 }
-finally {
-    Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+$resCount = if ($tpl.PSObject.Properties['resources']) { @($tpl.resources).Count } else { 0 }
+$paramCount = if ($tpl.PSObject.Properties['parameters']) { @($tpl.parameters.PSObject.Properties).Count } else { 0 }
+Write-Host ("ARM template OK: {0} resources, {1} parameters." -f $resCount, $paramCount)
+
+# ── 4. Rolling release 'template' (provenance copy) ──────────────────────────
+& gh release view template --repo $Repo *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Creating rolling release 'template' ..."
+    & gh release create template --repo $Repo `
+        --title 'ARM template (generated)' `
+        --notes 'Provenance copy of infra/main.json, generated from infra/main.bicep by scripts/publish-template.ps1 / .github/workflows/publish-template.yml. Do not edit - regenerate (D-30). The README Deploy to Azure button fetches the committed infra/main.json via raw.githubusercontent.com (release assets lack the CORS headers the portal needs - D-43).'
+    if ($LASTEXITCODE -ne 0) { Stop-Script "'gh release create' failed." }
 }
+
+Write-Host "Uploading infra/main.json to release 'template' (clobber) ..."
+& gh release upload template $outFile --repo $Repo --clobber
+if ($LASTEXITCODE -ne 0) { Stop-Script "'gh release upload' failed." }
+
+# ── 5. Report ────────────────────────────────────────────────────────────────
+# The README button is pinned to the 'main' branch, so report that exact URL
+# (not the current branch, which may be detached or a feature branch).
+$rawUrl = "https://raw.githubusercontent.com/$Repo/main/infra/main.json"
+$assetUrl = "https://github.com/$Repo/releases/download/template/main.json"
+Write-Host ""
+Write-Host "Release (provenance) copy: $assetUrl" -ForegroundColor Green
+Write-Host "Button fetches (URL-encoded):"
+Write-Host ([uri]::EscapeDataString($rawUrl))
+Write-Host ""
+Write-Host "NEXT STEP - the button reads the COMMITTED file, not the release:" -ForegroundColor Yellow
+Write-Host "  git add infra/main.json && git commit && git push"
+Write-Host "Until that is pushed, raw.githubusercontent.com still serves the old template."
