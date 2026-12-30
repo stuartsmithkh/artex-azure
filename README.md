@@ -9,7 +9,9 @@
 [![ARTEX v0.7.2](https://img.shields.io/badge/ARTEX-v0.7.2-6f42c1)](https://github.com/BaaRai/ARTEX/releases)
 [![Stars](https://img.shields.io/github/stars/stuartsmithkh/artex-azure?style=social)](https://github.com/stuartsmithkh/artex-azure/stargazers)
 
-![ARTEX autonomous penetration-testing dashboard](docs/assets/artex-dashboard.png)
+| Azure Portal — the *Deploy to Azure* template form | ARTEX — the running dashboard |
+| :---: | :---: |
+| ![Azure Portal Deploy to Azure template form](docs/assets/azure-portal.png) | ![ARTEX autonomous penetration-testing dashboard](docs/assets/artex-dashboard.png) |
 
 Prefer a terminal? **[Five commands from your laptop](#quick-start)** — no portal, no browser.
 
