@@ -90,6 +90,9 @@ artex-azure/
 │   ├── main.bicepparam          # region, prefix, VM size, disk sizes, image ref,
 │   │                            #   Foundry model/version/format/sku/capacity
 │   │                            #   (no SSH key — a deploy-time Bicep parameter, never committed)
+│   ├── main.json                # GENERATED ARM template (az bicep build; never hand-edited).
+│   │                            #   Committed + served via raw.githubusercontent.com so the
+│   │                            #   portal button can fetch it (D-43); CI regenerates it
 │   └── cloud-init.yml           # VM provisioning + hardening (loaded via loadTextContent)
 ├── scripts/
 │   ├── deploy-azure.ps1         # LOCAL: provision/update infra with az CLI
@@ -99,9 +102,10 @@ artex-azure/
 │   │                            #   (idempotent; never regenerates)
 │   ├── allow-ip.ps1             # LOCAL: add/remove temporary SSH NSG rule for the
 │   │                            #   caller's current public IP
-│   ├── publish-template.ps1     # LOCAL (D-30, optional): compile main.bicep -> rolling
-│   │                            #   GitHub release 'template' asset main.json — the human
-│   │                            #   path for the README "Deploy to Azure" button
+│   ├── publish-template.ps1     # LOCAL (D-30, D-43, optional): pin Bicep, compile main.bicep
+│   │                            #   -> infra/main.json in place, upload the rolling 'template'
+│   │                            #   release asset (provenance), print the commit step — the
+│   │                            #   human path for the README "Deploy to Azure" button
 │   ├── bootstrap.sh             # ONCE, ON the VM (runs from the streamed scripts tree,
 │   │                            #   D-26c): clone ARTEX @ tag, fetch secrets from KV via
 │   │                            #   managed identity -> /srv/artex/.env, install
@@ -114,11 +118,12 @@ artex-azure/
 │   └── pins.txt                 # image@tag -> sha256 digest pins (D-26a); deploy.sh pulls by
 │                                #   digest and refuses unpinned tags
 ├── .github/workflows/
-│   └── publish-template.yml     # THE ONLY WORKFLOW (D-30, D-33): push to main touching
-│                                #   main.bicep or cloud-init.yml -> az bicep build -> rolling
-│                                #   GitHub release 'template' asset main.json (the README
-│                                #   "Deploy to Azure" button source). No Azure access, no
-│                                #   OIDC, no repo secrets — contents: write only. There is
+│   └── publish-template.yml     # THE ONLY WRITE WORKFLOW (D-30, D-33, D-43): push to main
+│                                #   touching main.bicep or cloud-init.yml -> az bicep build
+│                                #   -> commit infra/main.json back to main (the README "Deploy
+│                                #   to Azure" button source via raw URL) + upload the rolling
+│                                #   'template' release asset (provenance). No Azure access,
+│                                #   no OIDC, no repo secrets — contents: write only. There is
 │                                #   deliberately no deployment workflow.
 └── docs/
     ├── ARCHITECTURE.md          # this document
@@ -170,7 +175,7 @@ for secrets and bootstrap.
 | SSH access | `scripts/allow-ip.ps1` |
 | Secrets | `scripts/setup-secrets.ps1` |
 | Backups | VM cron (`backup.sh`, MI auth) — unattended once bootstrapped |
-| Publish template | `.github/workflows/publish-template.yml` — the only workflow (D-30) |
+| Publish template | `.github/workflows/publish-template.yml` — commits `infra/main.json` + uploads the release asset (D-30, D-43) |
 
 `deploy-azure.ps1`: `-Action what-if|apply` (default `what-if`), optional `-Subscription`,
 reads `infra/main.bicepparam`; SSH public key from `$env:ARTEX_SSH_PUBKEY` or prompt — passed
@@ -194,8 +199,9 @@ Nothing above is ever committed. `main.bicepparam` holds only non-sensitive conf
 App deploys use `az vm run-command` (VM-agent-initiated outbound connection), so **no inbound
 path is ever required** — this works against the ship-closed NSG. **No secrets flow through
 GitHub at all:** there are no Azure repo secrets, no OIDC identity, and no CI deploy path
-(D-33). The only workflow, `publish-template.yml`, never touches Azure — it compiles Bicep
-offline and uploads a release asset. `deploy.sh` needs no secrets either.
+(D-33). The only write workflow, `publish-template.yml`, never touches Azure — it compiles
+Bicep offline, commits the result back to the repo, and uploads a release asset. `deploy.sh`
+needs no secrets either.
 
 ### CI least privilege
 
@@ -205,8 +211,9 @@ There is one workflow, and it holds the minimum:
   `id-token: write`, so it cannot assume any Azure identity (D-33).
 - It performs no Azure login and reads no repo secrets. `az bicep build` is offline
   compilation.
-- It cannot reach the VM, Key Vault, or storage. Its only capability is publishing the
-  compiled template as a release asset.
+- It cannot reach the VM, Key Vault, or storage. Its only capabilities — committing the
+  compiled `infra/main.json` back to this repo and publishing it as a release asset — both
+  fall within `contents: write` and nothing more.
 
 D-23's environment approval gate has **no remaining subject**: it existed to gate a
 `workflow_dispatch` that could reach the VM via run-command, and no such workflow exists.

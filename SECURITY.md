@@ -25,7 +25,8 @@ subscription. It contains **no ARTEX application code** and no running service.
 - **In scope:** anything in this repo — the Bicep template, `scripts/`, `infra/cloud-init.yml`,
   CI workflows, and the docs — that could compromise a deployment built from it (e.g. a
   secret-handling flaw, an over-broad IAM grant, an escape hatch in the hardening, a
-  compromised build/publish path such as the `template` release asset).
+  compromised build/publish path such as the generated `infra/main.json` or the `template`
+  release asset).
 - **Out of scope:** vulnerabilities in ARTEX itself (the application and its Docker images).
   Report those upstream at <https://github.com/BaaRai/ARTEX>. Also out of scope: findings
   that require the reporter to already control the Azure subscription or the VM.
@@ -35,8 +36,8 @@ subscription. It contains **no ARTEX application code** and no running service.
 - It stores **no secrets** — `sshPublicKey` and all application secrets are supplied at
   deploy time and live only in your Key Vault (D-06, D-19b, D-38).
 - Its only CI workflow with write access, `publish-template.yml`, performs offline Bicep
-  compilation and publishes the generated ARM template as a release asset (D-30). There is
-  no deployment CI (D-33).
+  compilation, commits the generated ARM template (`infra/main.json`) back to the repo, and
+  publishes it as a release asset (D-30, D-43). There is no deployment CI (D-33).
 
 ## Handling a report
 

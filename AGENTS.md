@@ -69,9 +69,11 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
   sweeps stale `tmp-ssh-*` rules — so with multiple operators, always use `-IpAddress`
   (it skips the sweep). NSG rules support no tags, so the creation-time marker lives in
   `--description`.
-- **`publish-template.ps1`** — human path for the portal button (D-30): compiles
-  `main.bicep` → `main.json` and publishes it as the asset of a rolling GitHub release
-  tagged `template`.
+- **`publish-template.ps1`** — human path for the portal button (D-30, D-43): pins Bicep to
+  **v0.49.2**, compiles `main.bicep` → `infra/main.json` **in place** (the committed file
+  the button fetches), uploads it as the rolling `template` release asset (provenance),
+  then prints the commit-and-push step — the release asset alone is not what the button
+  reads.
 
 ### VM scripts (`scripts/`, bash)
 
@@ -98,12 +100,14 @@ Every artefact below exists and passes the checks in [Verification](#verificatio
 
 - **`.gitattributes`** — forces `*.sh` and `pins.txt` to LF so a CRLF checkout can never
   be streamed to the Linux VM.
-- **`.github/workflows/publish-template.yml`** — the CI path for the portal button (D-30):
-  on push to `main` touching `infra/main.bicep` **or** `infra/cloud-init.yml`, plus manual
-  dispatch, it pins Bicep to **v0.49.2** (`az bicep install --version v0.49.2` — the
-  `v` prefix is required; without it the install 404s — so the asset's compiler stamp and
-  templateHash are reproducible), runs `az bicep build`, and publishes
-  the result as the rolling `template` release asset. No Azure login, no OIDC, no repo
+- **`.github/workflows/publish-template.yml`** — the CI path for the portal button (D-30,
+  D-43): on push to `main` touching `infra/main.bicep` **or** `infra/cloud-init.yml`, plus
+  manual dispatch, it pins Bicep to **v0.49.2** (`az bicep install --version v0.49.2` — the
+  `v` prefix is required; without it the install 404s — so the compiler stamp and
+  templateHash are reproducible), runs `az bicep build` → `infra/main.json`, **commits that
+  file back to `main`** (the portal button's source via raw.githubusercontent.com — release
+  assets lack the CORS headers the browser fetch needs, D-43), and uploads it as the rolling
+  `template` release asset (provenance). No Azure login, no OIDC, no repo
   secrets — only `contents: write`.
   **This is the only workflow with write access, and that is final** (**D-33**, not
   "deferred"). There is deliberately **no deployment CI**: no `infra.yml`, no `deploy.yml`,
@@ -130,7 +134,7 @@ The docs are the contract. In order:
 1. `README.md` — the public face and quick start.
 2. `docs/ARCHITECTURE.md` — system design, Azure resources, VM data layout, deployment and
    backup model, idempotency rules.
-3. `docs/DECISIONS.md` — decisions **D-01…D-42** with rationale. **Implement them; do not
+3. `docs/DECISIONS.md` — decisions **D-01…D-43** with rationale. **Implement them; do not
    re-litigate or redesign them.**
 4. `docs/SECURITY.md` — hardening, container/IMDS isolation, secret-handling invariants,
    accepted-risk register.
@@ -169,8 +173,8 @@ only with an explicit flag for review.
 
 ## Pinned decisions
 
-`docs/DECISIONS.md` is the decision log (**D-01…D-42**); every non-obvious choice has its
-rationale there. Record new choices as **new** entries (D-43, …). Never rewrite a past
+`docs/DECISIONS.md` is the decision log (**D-01…D-43**); every non-obvious choice has its
+rationale there. Record new choices as **new** entries (D-44, …). Never rewrite a past
 entry's rationale — a correction gets a new entry that supersedes it, so the trail stays
 auditable.
 
@@ -206,8 +210,10 @@ Then audit:
 
 - **No secret values** anywhere in the tree, and no `sshPublicKey` default in
   `main.bicepparam`.
-- **`main.json` is never committed** — it is a build artefact, gitignored, and published
-  only as a release asset (D-30).
+- **`infra/main.json` is committed and generated** — it is the compiled ARM template the
+  portal button fetches via raw.githubusercontent.com (D-43). It must never be hand-edited
+  and must stay in step with `infra/main.bicep`; regenerate with `az bicep build` (CI does
+  this automatically on template changes).
 - **docs ↔ file cross-references agree**: every script, workflow, and path named in the
   docs exists, and every artefact in the tree is named in the docs. (`publish-template.yml`
   must list `infra/cloud-init.yml` in its `paths:` — it is a template input.)

@@ -138,8 +138,9 @@ Invariants:
   database dump (see accepted risks and D-24); `.env` is not among them.
 - **No SAS token exists anywhere.** Blob uploads use the VM's managed identity.
 - **There is no CI deployment path, and CI holds no Azure credentials at all (D-33).** The
-  only workflow (`publish-template.yml`) compiles Bicep offline and publishes a release
-  asset with `contents: write` — no repo secrets, no OIDC, no subscription access. There
+  only workflow with write access (`publish-template.yml`) compiles Bicep offline, commits
+  the generated `infra/main.json` back to the repo, and publishes a release asset with
+  `contents: write` — no repo secrets, no OIDC, no subscription access. There
   are therefore no `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_SUBSCRIPTION_ID` /
   `ARTEX_SSH_PUBKEY` GitHub repo secrets to protect, because none exist.
 - **KV values are never regenerated** by any script; `setup-secrets.ps1` is idempotent.

@@ -148,10 +148,12 @@ materialises `/srv/artex/.env` from KV including the four Azure AI Foundry / LLM
 
 ### 1.5 There is no CI deploy path — by design
 
-**This repository has exactly one GitHub Actions workflow:**
-`publish-template.yml`, which compiles `infra/main.bicep` and publishes the ARM template as
-the `template` release asset for the README "Deploy to Azure" button (D-30). It has **no
-Azure access** — `GITHUB_TOKEN` with `contents: write`, no OIDC, no repo secrets.
+**This repository has exactly one workflow with write access:**
+`publish-template.yml`, which compiles `infra/main.bicep` → `infra/main.json`, commits it
+back to `main` (the README "Deploy to Azure" button's source — D-43), and uploads it as the
+`template` release asset (provenance — D-30). It has **no Azure access** — `GITHUB_TOKEN`
+with `contents: write`, no OIDC, no repo secrets. (`lint.yml`, D-39, is the other workflow —
+read-only and lint-only.)
 
 There is deliberately **no deployment workflow**. Deployment happens by one of two paths:
 
@@ -174,23 +176,28 @@ path is now proven, so the convenience is not wanted.
 
 ### 1.6 Publish the portal template (optional)
 
-The README "Deploy to Azure" button consumes a compiled ARM template published as the asset
-of a rolling GitHub release tagged `template` (D-30). Bicep stays the source of truth; the
-JSON is generated, never committed.
+The README "Deploy to Azure" button fetches a compiled ARM template from
+`raw.githubusercontent.com/.../main/infra/main.json` — the portal's browser-side fetch needs
+CORS headers, which GitHub release-asset downloads lack (D-43). Bicep stays the source of
+truth; `infra/main.json` is generated, committed, and never hand-edited. A copy is also
+published as the `template` release asset for provenance (D-30).
 
 - **Automatic:** `.github/workflows/publish-template.yml` runs on every push to `main` that
-  touches `infra/main.bicep` (and on manual dispatch). It compiles with `az bicep build`
-  (offline — no Azure login, no secrets) and uploads `main.json` to the release.
+  touches `infra/main.bicep` **or** `infra/cloud-init.yml` (and on manual dispatch). It
+  compiles with `az bicep build` (offline — no Azure login, no secrets), **commits
+  `infra/main.json` back to `main`**, and uploads it to the release.
 - **Manual (human path):** after any `infra/main.bicep` change, or if the workflow hasn't run:
 
 ```powershell
 pwsh scripts/publish-template.ps1        # derives owner/name from origin; -Repo to override
 ```
 
-Requires `gh auth login`. Idempotent — re-running just replaces the asset.
+Requires `gh auth login`. It regenerates `infra/main.json` in place and replaces the release
+asset; **commit and push `infra/main.json`** so the button serves the new template.
 
-> The button only resolves for anonymous portal fetches once the repository is **public**
-> (D-30). Until then, the CLI Quick start (§1.1) is the supported path.
+> The button only resolves for anonymous portal fetches once the repository is **public** and
+> `infra/main.json` is committed (D-43). Until then, the CLI Quick start (§1.1) is the
+> supported path.
 
 ### 1.7 First pen-test task (gpt-6-luna)
 
